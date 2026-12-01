@@ -3,17 +3,52 @@ import type { RancherStore } from '../types/rancher-types';
 
 export const LOCAL_CLUSTER = 'local';
 export const CRTB_TYPE    = 'management.cattle.io.clusterroletemplatebinding';
+export const AIF_API_GROUP = 'ai-factory.suse.com';
 
-const CLUSTER_OWNER_ROLE = 'cluster-owner';
+// Steve schema IDs are '<group>.<kind, lowercased>' — the CRD's Kind,
+// singular, not the plural resource/route name (confirmed against this
+// file's own CRTB_TYPE constant, 'clusterroletemplatebinding', and the AIF
+// CRD Kinds themselves: AIWorkload, Blueprint, BlueprintCatalog, Settings).
+const AIF_SCHEMA_ID: Record<'aiworkloads' | 'blueprints' | 'blueprintcatalogs' | 'settings', string> = {
+  aiworkloads:       `${ AIF_API_GROUP }.aiworkload`,
+  blueprints:        `${ AIF_API_GROUP }.blueprint`,
+  blueprintcatalogs: `${ AIF_API_GROUP }.blueprintcatalog`,
+  settings:          `${ AIF_API_GROUP }.settings`,
+};
+
+/**
+ * Checks whether the current user can perform an HTTP method against an AIF
+ * resource type, using the same schema-existence mechanism Rancher's own
+ * products use (ifHaveType/ifHaveVerb) rather than a role-name match: a
+ * schema only appears in the user's already-fetched list when the API
+ * server's own RBAC resolution allows it, so this is automatically correct
+ * for inherited custom roles and group principals.
+ *
+ * 'collection' checks collectionMethods (list/create, no specific object);
+ * 'resource' checks resourceMethods (get/update/delete on a specific object).
+ */
+export function hasAifVerb(
+  store: RancherStore,
+  resource: 'aiworkloads' | 'blueprints' | 'blueprintcatalogs' | 'settings',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  scope: 'collection' | 'resource' = 'collection',
+): boolean {
+  if (!store.getters) return false;
+
+  try {
+    if (isAdminUser(store.getters)) return true;
+
+    const schema = store.getters['management/schemaFor'](AIF_SCHEMA_ID[resource], false, false);
+    const methods: string[] = (scope === 'collection' ? schema?.collectionMethods : schema?.resourceMethods) || [];
+
+    return methods.map((m: string) => m.toUpperCase()).includes(method);
+  } catch {
+    return false;
+  }
+}
 
 // Same 30s limit the Rancher shell uses when it waits for managementReady.
 export const MANAGEMENT_READY_TIMEOUT_MS = 30000;
-
-interface CrtbBinding {
-  metadata?:          { namespace?: string };
-  roleTemplateName?:  string;
-  userPrincipalName?: string;
-}
 
 /**
  * Thrown by canAccessExtension when the management store does not load within
@@ -65,67 +100,28 @@ function waitForManagementReady(store: RancherStore, timeoutMs = MANAGEMENT_READ
 }
 
 async function resolveAccess(store: RancherStore): Promise<boolean> {
-  const getters = store.getters;
-  if (!getters) return false;
+  if (!store.getters) return false;
 
-  if (isAdminUser(getters)) return true;
-
-  // allowThrow=false: with no schemas loaded the getter throws instead of
-  // returning null, and `?.` does not guard against that.
-  const crtbMethods: string[] = (
-    getters['management/schemaFor'](CRTB_TYPE, false, false)?.collectionMethods || []
-  ).map((m: string) => m.toUpperCase());
-
-  if (!crtbMethods.includes('POST')) return false;
-
-  // The binding we need is always in the 'local' namespace. A full findAll can
-  // be thousands of records in large installations; scoping to local keeps it small.
-  try {
-    await store.dispatch('management/findAll', { type: CRTB_TYPE, opt: { namespaced: LOCAL_CLUSTER } });
-  } catch {
-    return false;
-  }
-
-  const principalId: string = getters['auth/principalId'];
-  if (!principalId) return false;
-
-  // management/all returns the full Vuex store contents, not just what the
-  // namespace-scoped findAll fetched. Pre-filter to local so the scan below
-  // cannot be confused by bindings from downstream namespaces.
-  const localCrtbs: CrtbBinding[] = (getters['management/all'](CRTB_TYPE) || [])
-    .filter((b: CrtbBinding) => b.metadata?.namespace === LOCAL_CLUSTER);
-
-  // Known limitation: only direct user bindings are checked. If cluster-owner
-  // access was granted through a group principal (LDAP group, GitHub org, etc.),
-  // the CRTB will have groupPrincipalName set and userPrincipalName empty, so
-  // this check produces a false negative for that user.
-  // A proper fix requires verifying which principals /v3/principals returns for
-  // non-admin users and whether group memberships are included — needs testing
-  // against a real Rancher instance with external auth configured.
-  //
-  // Known limitation: custom cluster role templates that inherit from
-  // 'cluster-owner' are not recognised. Only the built-in role is checked.
-  // This is intentional — inherited roles may grant equivalent permissions
-  // but expanding the check requires enumerating the role hierarchy, which
-  // is not supported by the current access model.
-  return localCrtbs.some(
-    (b) =>
-      b.roleTemplateName  === CLUSTER_OWNER_ROLE &&
-      b.userPrincipalName === principalId
-  );
+  // Visibility requires some read access to AIF's own data — not a specific
+  // cluster role. hasAifVerb's schema check is automatically correct for
+  // inherited custom roles and group principals (see hasAifVerb's doc
+  // comment), unlike the role-name/CRTB scan this replaces.
+  return hasAifVerb(store, 'aiworkloads', 'GET') || hasAifVerb(store, 'settings', 'GET');
 }
 
 /**
  * Returns true if the current user is allowed to access the extension.
- * Result is cached for the session; invalidated when CRTBs change in the store.
+ * Result is cached for the session; invalidated when CRTBs change in the store
+ * (role grants are often expressed via CRTBs, so a mid-session change is a
+ * reasonable signal to re-check, even though the check itself no longer scans
+ * CRTBs directly — see resolveAccess).
  * Waits for the management store first; if it never loads, rejects with
  * ManagementNotReadyError and caches nothing, so the next navigation checks again.
  * Concurrent calls share one in-flight check.
  *
- *  1. isAdminUser  — schema-based fast path for global admins.
- *  2. CRTB POST    — eliminates cluster members and standard users.
- *  3. Local binding — confirms ownership of the management cluster,
- *                    filtering out users who own only downstream clusters.
+ * Delegates to resolveAccess: admin fast path, then hasAifVerb against AIF's
+ * own resources — schema-based, so correct for inherited custom roles and
+ * group principals.
  */
 export async function canAccessExtension(store: RancherStore): Promise<boolean> {
   if (cachedDecision !== null) return cachedDecision;

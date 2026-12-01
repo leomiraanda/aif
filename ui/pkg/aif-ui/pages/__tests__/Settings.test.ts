@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -12,6 +12,9 @@ import { Checkbox } from '@components/Form/Checkbox';
 import { getSettings, putSettings } from '../../utils/operator-api';
 import { listCatalogs } from '../../utils/catalog-api';
 import { toOperatorError } from '../../utils/operator-config';
+import { hasAifVerb } from '../../utils/access';
+
+vi.mock('../../utils/access', () => ({ hasAifVerb: vi.fn().mockReturnValue(true) }));
 
 vi.mock('../../utils/operator-api', () => ({
   getSettings: vi.fn().mockResolvedValue({ spec: {} }),
@@ -54,9 +57,9 @@ vi.mock('../../utils/custom-repos', () => ({
 vi.mock('../components/RegistryConnectionStatus.vue', () => ({
   default: {
     name: 'RegistryConnectionStatus',
-    props: ['target', 'configuration', 'repoName', 'testChart'],
+    props: ['target', 'configuration', 'repoName', 'testChart', 'readOnly'],
     emits: ['update:testChart'],
-    template: '<div class="registry-connection-status" />',
+    template: '<div class="registry-connection-status" :data-read-only="String(!!readOnly)" />',
   },
 }));
 
@@ -512,5 +515,77 @@ describe('Settings page - incomplete secret references', () => {
 
     expect(saved).toBe(true);
     expect(putSettings).toHaveBeenCalled();
+  });
+});
+
+describe('Settings page - Save button permission gating', () => {
+  it('disables Save when the user lacks update on settings, even with valid form fields', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(false);
+
+    const wrapper = await mountSettings();
+
+    expect(wrapper.find('[data-testid="save-settings"]').attributes('disabled')).toBeDefined();
+  });
+
+  it('enables Save for a user with update on settings', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(true);
+
+    const wrapper = await mountSettings();
+
+    expect(wrapper.find('[data-testid="save-settings"]').attributes('disabled')).toBeUndefined();
+  });
+});
+
+describe('Settings page - read-only for users without Settings write access', () => {
+  afterEach(() => vi.mocked(hasAifVerb).mockReturnValue(true));
+
+  it('renders every field in view mode', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(false);
+
+    const wrapper = await mountSettings();
+
+    expect((wrapper.vm as any).mode).toBe('view');
+    expect(wrapper.findAllComponents(LabeledInput).every((c: any) => c.props('mode') === 'view')).toBe(true);
+  });
+
+  it('hides Add repository and the per-repository Delete', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(false);
+    vi.mocked(getSettings).mockResolvedValueOnce({ spec: { customRepos: [{ name: 'gitops', type: 'git', url: 'https://example.com/r.git' }] } });
+
+    const wrapper = await mountSettings();
+    (wrapper.vm as any).customRepoExpanded[0] = true;
+    await nextTick();
+
+    expect(wrapper.find('[data-testid="add-custom-repo"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="delete-custom-repo-0"]').exists()).toBe(false);
+  });
+
+  it('hides Add catalog and the per-catalog Remove', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(false);
+
+    const wrapper = await mountWithCatalogs(settingsWithHelmCatalog());
+
+    expect(wrapper.find('[data-testid="add-catalog"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="catalog-remove-1"]').exists()).toBe(false);
+  });
+
+  it('makes the registry connection checks read-only', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(false);
+
+    const wrapper = await mountSettings();
+    const statuses = wrapper.findAll('.registry-connection-status');
+
+    expect(statuses.length).toBeGreaterThan(0);
+    expect(statuses.every((s) => s.attributes('data-read-only') === 'true')).toBe(true);
+  });
+
+  it('keeps everything editable with Settings write access', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(true);
+
+    const wrapper = await mountWithCatalogs(settingsWithHelmCatalog());
+
+    expect((wrapper.vm as any).mode).toBe('edit');
+    expect(wrapper.find('[data-testid="add-catalog"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="add-custom-repo"]').exists()).toBe(true);
   });
 });

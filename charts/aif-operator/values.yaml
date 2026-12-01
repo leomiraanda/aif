@@ -82,7 +82,7 @@ manager:
 
   image:
     registry: ghcr.io
-    repository: suse/aif-operator
+    repository: leomiraanda/aif-operator
     tag: "2.5.0-dev.2"
     pullPolicy: IfNotPresent
 
@@ -155,6 +155,24 @@ manager:
 rbacHelpers:
   enable: false
 
+rbac:
+  personas:
+    # Ships aif-viewer/aif-editor/aif-admin as ClusterRoles (and, when
+    # aggregation.enabled, as Rancher GlobalRoles) so admins can grant
+    # non-admin users AIF access through normal Rancher RBAC workflows.
+    # Enforced server-side by the operator's per-route SubjectAccessReview
+    # checks (internal/api/authz.go). Unlike rbacHelpers above, this is a
+    # first-class RBAC deliverable, not an opt-in convenience — it ships
+    # enabled by default.
+    enable: true
+    # Also embed in the GlobalRoles the minimal local-cluster grants the UI
+    # needs: get on Cluster "local", read on ClusterRepos, read on the
+    # aif-ui-config ConfigMap, and (editor/admin) HelmOp/Secret write in Fleet
+    # workspaces other than fleet-local. With this on, one AIF role is enough
+    # to open and use the extension. With it off, users also need Cluster
+    # Member (or higher) on local.
+    embedLocalAccess: true
+
 metrics:
   enable: true
   port: 8443
@@ -191,7 +209,7 @@ aiExtension:
   source:
     kind: Helm
     helm:
-      chartURL: "oci://ghcr.io/suse/chart/aif-ui"
+      chartURL: "oci://ghcr.io/leomiraanda/chart/aif-ui"
       version: "2.5.0-dev.2"
       # values are merged onto the aif-ui chart's default values. The top-level
       # global image registry and pull Secrets are forwarded here automatically.

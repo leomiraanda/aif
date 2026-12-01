@@ -2,6 +2,7 @@
 import type { Dispatchable, ClusterResource, ClusterInfo, NodeResource, NodeMetric } from '../types/rancher-types';
 import { handleSimpleError } from '../utils/error-handler';
 import { TIMEOUT_VALUES } from '../utils/constants';
+import { canI } from '../utils/access-review';
 import logger from '../utils/logger';
 
 export interface NodeResourceInfo {
@@ -23,6 +24,10 @@ export interface ClusterResourceSummary {
   };
   status: 'ready' | 'unavailable';
   statusMessage?: string;
+  // False when the user may not list nodes on this cluster (e.g. AIF roles
+  // without Cluster Member), so the table can say "No access" rather than
+  // "Unknown". Absent when not checked.
+  nodeAccess?: boolean;
   storageClasses: string[];
   lastUpdated: Date;
   nodes: NodeResourceInfo[];
@@ -54,20 +59,35 @@ export async function getClusterResourceMetrics(store: Dispatchable, clusterId: 
 
     console.log(`[SUSE-AI] getClusterResourceMetrics: Found cluster ${clusterName}`);
 
-    // Get node information using simplified API pattern
-    let nodes: NodeResource[] = [];
-    let nodeMetrics: NodeMetric[] = [];
-    let storageClasses: string[] = [];
-    
-    nodes = await fetchNodes(store, clusterId);
+    // Ask the cluster first what the user may list. Reading a type without
+    // access makes Steve answer 404 (logged as a console error); AIF roles
+    // without Cluster Member typically can't list nodes or storage classes.
+    const [canListNodes, canListMetrics, canListStorageClasses] = await Promise.all([
+      canI(store, { clusterId, verb: 'list', group: '', resource: 'nodes' }),
+      canI(store, { clusterId, verb: 'list', group: 'metrics.k8s.io', resource: 'nodes' }),
+      canI(store, { clusterId, verb: 'list', group: 'storage.k8s.io', resource: 'storageclasses' }),
+    ]);
 
-    // Get node metrics using simplified API pattern
-    nodeMetrics = await fetchNodeMetrics(store, clusterId);
+    const [nodes, nodeMetrics, storageClasses] = await Promise.all([
+      canListNodes ? fetchNodes(store, clusterId) : Promise.resolve([] as NodeResource[]),
+      canListMetrics ? fetchNodeMetrics(store, clusterId) : Promise.resolve([] as NodeMetric[]),
+      canListStorageClasses ? fetchStorageClasses(store, clusterId) : Promise.resolve([] as string[]),
+    ]);
 
-
-    // Get storage classes using the same API that works in Rancher
-
-    storageClasses = await fetchStorageClasses(store, clusterId);
+    if (!canListNodes) {
+      return {
+        clusterId,
+        name:          clusterName,
+        nodeCount:     0,
+        resources:     { cpu: { used: 0, total: 0 }, memory: { used: 0, total: 0 } },
+        status:        'ready',
+        statusMessage: 'No access to node data on this cluster',
+        nodeAccess:    false,
+        storageClasses,
+        lastUpdated:   new Date(),
+        nodes:         [],
+      };
+    }
 
     // Process nodes and calculate resources
     const nodeInfos: NodeResourceInfo[] = [];
@@ -91,6 +111,7 @@ export async function getClusterResourceMetrics(store: Dispatchable, clusterId: 
         },
         status: 'ready',
         statusMessage: 'Node data unavailable',
+        nodeAccess: true,
         storageClasses,
         lastUpdated: new Date(),
         nodes: []
@@ -159,6 +180,7 @@ export async function getClusterResourceMetrics(store: Dispatchable, clusterId: 
         gpu: totalGpu > 0 ? { used: usedGpu, total: totalGpu, type: gpuType } : undefined
       },
       status: 'ready',
+      nodeAccess: true,
       storageClasses,
       lastUpdated: new Date(),
       nodes: nodeInfos

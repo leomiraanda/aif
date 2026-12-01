@@ -1,0 +1,195 @@
+suite: AIF persona GlobalRoles
+templates:
+  - templates/rbac/aif-persona-globalroles.yaml
+release:
+  name: my-release
+  namespace: aif-operator
+tests:
+  - it: renders three GlobalRoles when aggregation is enabled
+    set:
+      aggregation.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isAPIVersion:
+          of: management.cattle.io/v3
+      - isKind:
+          of: GlobalRole
+
+  - it: renders nothing when aggregation is disabled
+    set:
+      aggregation.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing when rbac.personas.enable is false
+    set:
+      aggregation.enabled: true
+      rbac.personas.enable: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: the editor GlobalRole's rules match the editor ClusterRole's rules
+    set:
+      aggregation.enabled: true
+    documentIndex: 1
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [ai-factory.suse.com]
+            resources: [aiworkloads, blueprints]
+            verbs: [create, update, patch, delete]
+
+  - it: a helm upgrade --reuse-values from before this chart version (no aggregation key at all) still renders, defaulting to enabled
+    set:
+      aggregation: null
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isKind:
+          of: GlobalRole
+
+  - it: a helm upgrade --reuse-values from before this chart version (no rbac key at all) still renders, defaulting to enabled
+    set:
+      rbac: null
+      aggregation.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isKind:
+          of: GlobalRole
+
+  - it: admin additionally gets core Secret access in the operator's own namespace, for Settings.vue's SecretSelector/token flows
+    set:
+      aggregation.enabled: true
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: namespacedRules["aif-operator"][0].apiGroups
+          value: [""]
+      - equal:
+          path: namespacedRules["aif-operator"][0].resources
+          value: ["secrets"]
+
+  - it: viewer does NOT get the operator-namespace Secret access — that's admin-only
+    set:
+      aggregation.enabled: true
+    documentIndex: 0
+    asserts:
+      - notExists:
+          path: namespacedRules["aif-operator"]
+
+  - it: editor does NOT get the operator-namespace Secret access — that's admin-only
+    set:
+      aggregation.enabled: true
+    documentIndex: 1
+    asserts:
+      - notExists:
+          path: namespacedRules["aif-operator"]
+
+  # --- Embedded local-cluster access (rbac.personas.embedLocalAccess, default on).
+  # Lets an AIF role work on its own, without Cluster Member on local.
+
+  - it: every tier can get the local Cluster object, so the Rancher shell loads the cluster context
+    set:
+      aggregation.enabled: true
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [management.cattle.io]
+            resources: [clusters]
+            resourceNames: [local]
+            verbs: [get]
+
+  - it: every tier can read ClusterRepos in local, for the Apps catalog
+    set:
+      aggregation.enabled: true
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [catalog.cattle.io]
+            resources: [clusterrepos]
+            verbs: [get, list, watch]
+
+  - it: every tier can read only the aif-ui-config ConfigMap in cattle-ui-plugin-system
+    set:
+      aggregation.enabled: true
+    asserts:
+      - equal:
+          path: namespacedRules["cattle-ui-plugin-system"][0]
+          value:
+            apiGroups: [""]
+            resources: [configmaps]
+            resourceNames: [aif-ui-config]
+            verbs: [get]
+
+  - it: admin keeps its operator-namespace Secret access alongside the embedded ConfigMap rule
+    set:
+      aggregation.enabled: true
+    documentIndex: 2
+    asserts:
+      - exists:
+          path: namespacedRules["aif-operator"]
+      - exists:
+          path: namespacedRules["cattle-ui-plugin-system"]
+
+  - it: editor and admin get HelmOp and Secret write in Fleet workspaces (never fleet-local), for FleetBundle installs
+    set:
+      aggregation.enabled: true
+    documentIndex: 1
+    asserts:
+      - contains:
+          path: inheritedFleetWorkspacePermissions.resourceRules
+          content:
+            apiGroups: [fleet.cattle.io]
+            resources: [helmops]
+            verbs: [get, list, watch, create, update, patch, delete]
+
+  - it: viewer gets no Fleet workspace permissions
+    set:
+      aggregation.enabled: true
+    documentIndex: 0
+    asserts:
+      - notExists:
+          path: inheritedFleetWorkspacePermissions
+
+  - it: embedLocalAccess=false drops the cluster, ClusterRepo and ConfigMap grants (Cluster Member on local is then required)
+    set:
+      aggregation.enabled: true
+      rbac.personas.embedLocalAccess: false
+    documentIndex: 0
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [management.cattle.io]
+            resources: [clusters]
+            resourceNames: [local]
+            verbs: [get]
+      - notExists:
+          path: namespacedRules
+
+  - it: embedLocalAccess=false drops the editor's Fleet workspace permissions
+    set:
+      aggregation.enabled: true
+      rbac.personas.embedLocalAccess: false
+    documentIndex: 1
+    asserts:
+      - notExists:
+          path: inheritedFleetWorkspacePermissions
+
+  - it: embedLocalAccess=false keeps admin's operator-namespace Secrets but drops the ConfigMap rule
+    set:
+      aggregation.enabled: true
+      rbac.personas.embedLocalAccess: false
+    documentIndex: 2
+    asserts:
+      - exists:
+          path: namespacedRules["aif-operator"]
+      - notExists:
+          path: namespacedRules["cattle-ui-plugin-system"]

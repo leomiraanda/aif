@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isAdminUser } from '@shell/store/type-map';
 import {
-  canAccessExtension, invalidateAccessCache, ManagementNotReadyError, MANAGEMENT_READY_TIMEOUT_MS, CRTB_TYPE
+  canAccessExtension, invalidateAccessCache, ManagementNotReadyError, MANAGEMENT_READY_TIMEOUT_MS, hasAifVerb
 } from '../access';
 import type { RancherStore } from '../../types/rancher-types';
 
@@ -129,28 +129,13 @@ describe('canAccessExtension', () => {
     expect(isAdminUser).toHaveBeenCalledTimes(1);
   });
 
-  it('shares one CRTB findAll between concurrent calls', async () => {
+  it('shares one in-flight check between concurrent calls', async () => {
     const { store } = createStore(true);
-    const getters = store.getters as Record<string, unknown>;
-    let finishFindAll: () => void = () => {};
 
     vi.mocked(isAdminUser).mockReset().mockReturnValue(false);
-    getters['management/schemaFor'] = vi.fn(() => ({ collectionMethods: ['post'] }));
-    getters['auth/principalId'] = 'local://u-owner';
-    getters['management/all'] = vi.fn(() => [
-      { metadata: { namespace: 'local' }, roleTemplateName: 'cluster-owner', userPrincipalName: 'local://u-owner' }
-    ]);
-    vi.mocked(store.dispatch).mockImplementation(() => new Promise<void>((resolve) => {
-      finishFindAll = resolve;
-    }));
+    (store.getters as Record<string, unknown>)['management/schemaFor'] = vi.fn(() => ({ collectionMethods: ['GET'] }));
 
     const results = [canAccessExtension(store), canAccessExtension(store)];
-
-    await vi.advanceTimersByTimeAsync(0);
-    expect(store.dispatch).toHaveBeenCalledTimes(1);
-    expect(store.dispatch).toHaveBeenCalledWith('management/findAll', expect.objectContaining({ type: CRTB_TYPE }));
-
-    finishFindAll();
 
     await expect(Promise.all(results)).resolves.toEqual([true, true]);
   });
@@ -170,5 +155,120 @@ describe('canAccessExtension', () => {
     expect(store.watch).toHaveBeenCalledTimes(2);
     expect(watchers[1].active).toBe(true);
     await vi.advanceTimersByTimeAsync(MANAGEMENT_READY_TIMEOUT_MS);
+  });
+});
+
+describe('resolveAccess (via canAccessExtension)', () => {
+  beforeEach(() => {
+    invalidateAccessCache();
+  });
+
+  it('grants access to a non-admin user with a GET grant on aiworkloads, no cluster-owner CRTB', async () => {
+    const { store } = createStore(true);
+
+    vi.mocked(isAdminUser).mockReset().mockReturnValue(false);
+    (store.getters as Record<string, unknown>)['management/schemaFor'] = vi.fn((type: string) =>
+      (type === 'ai-factory.suse.com.aiworkload' ? { collectionMethods: ['GET'] } : null));
+
+    await expect(canAccessExtension(store)).resolves.toBe(true);
+  });
+
+  it('denies a user with no schema access to any AIF resource', async () => {
+    const { store } = createStore(true);
+
+    vi.mocked(isAdminUser).mockReset().mockReturnValue(false);
+    (store.getters as Record<string, unknown>)['management/schemaFor'] = vi.fn(() => null);
+
+    await expect(canAccessExtension(store)).resolves.toBe(false);
+  });
+});
+
+describe('hasAifVerb', () => {
+  it('returns true for an admin user regardless of schema', () => {
+    const { store } = createStore(true);
+
+    vi.mocked(isAdminUser).mockReset().mockReturnValue(true);
+    (store.getters as Record<string, unknown>)['management/schemaFor'] = vi.fn(() => null);
+
+    expect(hasAifVerb(store, 'aiworkloads', 'POST')).toBe(true);
+  });
+
+  it('returns true when collectionMethods includes the HTTP method', () => {
+    const { store } = createStore(true);
+
+    vi.mocked(isAdminUser).mockReset().mockReturnValue(false);
+    (store.getters as Record<string, unknown>)['management/schemaFor'] = vi.fn(() => ({ collectionMethods: ['GET', 'POST'] }));
+
+    expect(hasAifVerb(store, 'aiworkloads', 'POST')).toBe(true);
+  });
+
+  it('returns false when the method is absent from collectionMethods', () => {
+    const { store } = createStore(true);
+
+    vi.mocked(isAdminUser).mockReset().mockReturnValue(false);
+    (store.getters as Record<string, unknown>)['management/schemaFor'] = vi.fn(() => ({ collectionMethods: ['GET'] }));
+
+    expect(hasAifVerb(store, 'aiworkloads', 'POST')).toBe(false);
+  });
+
+  it('checks resourceMethods, not collectionMethods, when scope is "resource"', () => {
+    const { store } = createStore(true);
+
+    vi.mocked(isAdminUser).mockReset().mockReturnValue(false);
+    (store.getters as Record<string, unknown>)['management/schemaFor'] = vi.fn(() => ({
+      collectionMethods: ['GET'], resourceMethods: ['GET', 'PUT']
+    }));
+
+    expect(hasAifVerb(store, 'settings', 'PUT', 'resource')).toBe(true);
+  });
+
+  it('returns false when no schema exists for the type', () => {
+    const { store } = createStore(true);
+
+    vi.mocked(isAdminUser).mockReset().mockReturnValue(false);
+    (store.getters as Record<string, unknown>)['management/schemaFor'] = vi.fn(() => null);
+
+    expect(hasAifVerb(store, 'blueprints', 'GET')).toBe(false);
+  });
+
+  it('fails closed when the schema lookup throws', () => {
+    const { store } = createStore(true);
+
+    vi.mocked(isAdminUser).mockReset().mockReturnValue(false);
+    (store.getters as Record<string, unknown>)['management/schemaFor'] = vi.fn(() => {
+      throw new Error("Schemas aren't loaded yet");
+    });
+
+    expect(hasAifVerb(store, 'settings', 'GET')).toBe(false);
+  });
+
+  it('looks up the schema by its singular lowercase kind, not the plural resource name', () => {
+    const { store } = createStore(true);
+    const schemaFor = vi.fn(() => ({ collectionMethods: ['GET', 'POST'] }));
+
+    vi.mocked(isAdminUser).mockReset().mockReturnValue(false);
+    (store.getters as Record<string, unknown>)['management/schemaFor'] = schemaFor;
+
+    hasAifVerb(store, 'aiworkloads', 'POST');
+    expect(schemaFor).toHaveBeenCalledWith('ai-factory.suse.com.aiworkload', false, false);
+
+    hasAifVerb(store, 'blueprints', 'GET');
+    expect(schemaFor).toHaveBeenCalledWith('ai-factory.suse.com.blueprint', false, false);
+
+    hasAifVerb(store, 'blueprintcatalogs', 'GET');
+    expect(schemaFor).toHaveBeenCalledWith('ai-factory.suse.com.blueprintcatalog', false, false);
+
+    hasAifVerb(store, 'settings', 'GET');
+    expect(schemaFor).toHaveBeenCalledWith('ai-factory.suse.com.settings', false, false);
+  });
+
+  it('fails closed when isAdminUser itself throws (schemas not loaded yet)', () => {
+    const { store } = createStore(true);
+
+    vi.mocked(isAdminUser).mockReset().mockImplementation(() => {
+      throw new Error("Schemas aren't loaded yet");
+    });
+
+    expect(hasAifVerb(store, 'settings', 'GET')).toBe(false);
   });
 });

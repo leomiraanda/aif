@@ -1,0 +1,60 @@
+suite: AIF persona ClusterRoles
+templates:
+  - templates/rbac/aif-viewer-role.yaml
+  - templates/rbac/aif-editor-role.yaml
+  - templates/rbac/aif-admin-role.yaml
+release:
+  name: my-release
+  namespace: aif-operator
+tests:
+  - it: viewer gets read-only verbs on every AIF resource
+    template: templates/rbac/aif-viewer-role.yaml
+    asserts:
+      - isKind:
+          of: ClusterRole
+      - contains:
+          path: rules
+          content:
+            apiGroups: [ai-factory.suse.com]
+            resources: [aiworkloads, blueprints, blueprintcatalogs, settings]
+            verbs: [get, list, watch]
+
+  - it: editor gets viewer rules plus workload/blueprint lifecycle, never settings writes
+    template: templates/rbac/aif-editor-role.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [ai-factory.suse.com]
+            resources: [aiworkloads, blueprints]
+            verbs: [create, update, patch, delete]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [ai-factory.suse.com]
+            resources: [settings]
+            verbs: [update]
+
+  - it: admin gets wildcard verbs scoped to the ai-factory.suse.com group only
+    template: templates/rbac/aif-admin-role.yaml
+    asserts:
+      - equal:
+          path: rules[0].apiGroups
+          value: [ai-factory.suse.com]
+      - equal:
+          path: rules[0].verbs
+          value: ["*"]
+
+  - it: rbac.personas.enable=false renders nothing
+    set:
+      rbac.personas.enable: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: a helm upgrade --reuse-values from before this chart version (no rbac key at all) still renders, defaulting to enabled
+    set:
+      rbac: null
+    asserts:
+      - isKind:
+          of: ClusterRole

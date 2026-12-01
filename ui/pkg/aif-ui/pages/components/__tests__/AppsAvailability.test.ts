@@ -9,6 +9,8 @@ import Apps from '../../Apps.vue';
 import { fetchStaticCatalog } from '../../../services/static-catalog';
 import { fetchManagedRepos } from '../../../services/app-collection';
 
+// These tests cover repository availability, not permissions: allow installing.
+vi.mock('../../../utils/access', () => ({ hasAifVerb: vi.fn().mockReturnValue(true) }));
 vi.mock('../../../formatters/AppLabels.vue', () => ({ default: { template: '<span />' } }));
 vi.mock('../../../services/static-catalog', () => ({ fetchStaticCatalog: vi.fn() }));
 vi.mock('../../../services/app-collection', async (original) => ({

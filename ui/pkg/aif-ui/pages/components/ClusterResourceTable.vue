@@ -82,6 +82,7 @@
                 show-percentage
                 class="resource-bar"
               />
+              <span v-else-if="cluster.nodeAccess === false" class="no-resource" :title="cluster.statusMessage">No access</span>
               <span v-else class="no-resource">Unknown</span>
             </td>
             <td class="col-memory">
@@ -91,6 +92,7 @@
                 show-percentage
                 class="resource-bar"
               />
+              <span v-else-if="cluster.nodeAccess === false" class="no-resource" :title="cluster.statusMessage">No access</span>
               <span v-else class="no-resource">Unknown</span>
             </td>
             <td class="col-gpu">

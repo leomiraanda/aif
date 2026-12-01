@@ -248,7 +248,8 @@ export const ERROR_CODES = {
 // === Operator Coordinates ===
 // OPERATOR_NAMESPACE is the fallback when the aif-ui-config ConfigMap has no
 // operatorNamespace; it must match the Helm release namespace (default: aif-operator).
-export const MANAGEMENT_CLUSTER  = 'local';
+// MANAGEMENT_CLUSTER lives in config/suseai.ts — this was a second, independent
+// definition of the same constant; consolidated to avoid value drift.
 export const OPERATOR_NAMESPACE  = 'aif-operator';
 
 // === Type Exports (for TypeScript) ===

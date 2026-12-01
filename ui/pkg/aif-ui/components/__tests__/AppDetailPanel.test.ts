@@ -137,6 +137,21 @@ describe('AppDetailPanel', () => {
       expect(section.text()).not.toContain('vv2.6.0');
     });
 
+    it('disables the version buttons when installing is not allowed', () => {
+      const { wrapper } = setup({
+        versions:        [{ version: '1.0.0', created: '2025-07-30T12:00:00Z' }],
+        installDisabled: true,
+      });
+
+      expect(wrapper.get('[data-testid="app-detail-version"]').attributes('disabled')).toBeDefined();
+    });
+
+    it('keeps the version buttons enabled by default', () => {
+      const { wrapper } = setup({ versions: [{ version: '1.0.0', created: '2025-07-30T12:00:00Z' }] });
+
+      expect(wrapper.get('[data-testid="app-detail-version"]').attributes('disabled')).toBeUndefined();
+    });
+
     it('places the Versions section after the Description section', () => {
       const { wrapper } = setup({ app: app({ overview: '## O' }), versions: versions(1) });
       const html = wrapper.html();

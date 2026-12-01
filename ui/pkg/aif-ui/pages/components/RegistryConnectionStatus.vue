@@ -20,6 +20,10 @@ export default {
     // Chart saved with a custom repo for Test; edits are emitted back so the
     // repo saves them. Null for targets that keep the chart locally.
     testChart: { type: String, default: null },
+    // No Settings write access: Test calls validate-chart-access (authorized as
+    // `update settings`) and Refresh forces a ClusterRepo re-download, so both
+    // are disabled and the sample chart field is shown read-only.
+    readOnly: { type: Boolean, default: false },
   },
 
   emits: ['update:testChart'],
@@ -131,7 +135,7 @@ export default {
       return `${label}${check.httpStatus ? ` (HTTP ${check.httpStatus})` : ''}`;
     },
     async runTest() {
-      if (this.busy) return;
+      if (this.busy || this.readOnly) return;
       this.checking = true;
       this.result = null;
       this.refreshError = '';
@@ -148,7 +152,7 @@ export default {
       }
     },
     async refresh(repo) {
-      if (this.busy) return;
+      if (this.busy || this.readOnly) return;
       this.refreshing = repo.name;
       this.refreshError = '';
       try {
@@ -181,7 +185,7 @@ export default {
           v-model:value="chartName"
           :label="t('suseai.pages.settings.registryConnection.chartAccess.sampleLabel')"
           :aria-describedby="`${target}-test-chart-help`"
-          mode="edit"
+          :mode="readOnly ? 'view' : 'edit'"
         />
         <p
           :id="`${target}-test-chart-help`"
@@ -195,7 +199,7 @@ export default {
       <button
         type="button"
         class="btn role-secondary"
-        :disabled="busy"
+        :disabled="busy || readOnly"
         @click="runTest"
       >
         {{ checking ? t('suseai.pages.settings.registryConnection.checking') : t('suseai.pages.settings.test.button') }}
@@ -346,7 +350,7 @@ export default {
                       v-if="repo.canRefresh"
                       type="button"
                       class="btn role-secondary"
-                      :disabled="busy"
+                      :disabled="busy || readOnly"
                       :aria-label="t('suseai.pages.settings.registryConnection.refreshLabel', { name: repo.name })"
                       @click="refresh(repo)"
                     >
