@@ -1,4 +1,5 @@
-import { MANAGEMENT_CLUSTER, OPERATOR_NAMESPACE } from './constants';
+import { OPERATOR_NAMESPACE } from './constants';
+import { MANAGEMENT_CLUSTER } from '../config/suseai';
 import type { Dispatchable } from '../types/rancher-types';
 
 const CONFIG_NAMESPACE = 'cattle-ui-plugin-system';

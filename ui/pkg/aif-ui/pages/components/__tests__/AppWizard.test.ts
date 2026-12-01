@@ -14,6 +14,11 @@ import { isManagedRepoName } from '../../../services/app-collection';
 import { getRegistryStatus } from '../../../utils/operator-api';
 import { createFleetBundle } from '../../../services/fleet-bundle';
 import { publishToFleetGit } from '../../../services/git-publish';
+import { hasAifVerb } from '../../../utils/access';
+import { installPermissionProblems } from '../../../utils/access-review';
+
+vi.mock('../../../utils/access', () => ({ hasAifVerb: vi.fn().mockReturnValue(true) }));
+vi.mock('../../../utils/access-review', () => ({ installPermissionProblems: vi.fn().mockResolvedValue([]) }));
 
 vi.mock('../../../services/rancher-apps', async (original) => ({
   ...await original<typeof import('../../../services/rancher-apps')>(),
@@ -54,7 +59,12 @@ vi.mock('../../../utils/operator-api', () => ({
 }));
 
 const translations = yaml.load(readFileSync(path.resolve(__dirname, '../../../l10n/en-us.yaml'), 'utf8'));
-const t = (key: string) => key.split('.').reduce<any>((value, part) => value?.[part], translations);
+// Interpolates {name} placeholders like Rancher's i18n/t does.
+const t = (key: string, args?: Record<string, string>) => {
+  const value = key.split('.').reduce<any>((v, part) => v?.[part], translations);
+
+  return typeof value === 'string' && args ? value.replace(/\{(\w+)\}/g, (m, name) => args[name] ?? m) : value;
+};
 const RANDOM_NAMESPACE = /^coredns-[a-z0-9]{7}$/;
 const mounted: ReturnType<typeof mount>[] = [];
 
@@ -71,6 +81,8 @@ async function setup(mode: 'install' | 'manage' = 'install', query: Record<strin
         Loading:       true,
         Banner:        { template: '<div><slot /></div>' },
         LabeledSelect: true,
+        // ReviewStep uses the shell's global t(), which this harness doesn't provide.
+        ReviewStep:    true,
       },
     },
   });
@@ -405,5 +417,75 @@ describe('app wizard console logging', () => {
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+describe('Install permission gating', () => {
+  it('disables the Install button for a user without create on aiworkloads, even with a ready wizard step', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(false);
+
+    const wrapper = await setup('install');
+
+    expect((wrapper.vm as any).canCreateWorkload).toBe(false);
+  });
+
+  it('enables the Install button for a user with create on aiworkloads', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(true);
+
+    const wrapper = await setup('install');
+
+    expect((wrapper.vm as any).canCreateWorkload).toBe(true);
+  });
+});
+
+describe('GitOps strategy requires settings write access (git publish)', () => {
+  it('disables Install for GitOps when the user lacks update on settings, even with create on aiworkloads', async () => {
+    vi.mocked(hasAifVerb).mockImplementation((_store, resource) => resource === 'aiworkloads');
+
+    const wrapper = await setup('install');
+    (wrapper.vm as any).form.deployType = 'GitOps';
+    await flushPromises();
+
+    expect((wrapper.vm as any).canCreateWorkload).toBe(false);
+  });
+
+  it('does not require settings access for Helm/FleetBundle strategies', async () => {
+    vi.mocked(hasAifVerb).mockImplementation((_store, resource) => resource === 'aiworkloads');
+
+    const wrapper = await setup('install');
+    (wrapper.vm as any).form.deployType = 'FleetBundle';
+    await flushPromises();
+
+    expect((wrapper.vm as any).canCreateWorkload).toBe(true);
+  });
+});
+
+describe('Review step: install permission pre-check', () => {
+  it('shows what is missing and blocks Install when a target cluster denies the namespace', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(true);
+    vi.mocked(installPermissionProblems).mockResolvedValueOnce([{ clusterId: 'c-denied', reason: 'namespace' }]);
+
+    const wrapper = await setup('install');
+    const vm = wrapper.vm as any;
+    vm.currentStep = 3;
+    await flushPromises();
+
+    const banner = wrapper.find('[data-testid="install-permission-problems"]');
+    expect(banner.exists()).toBe(true);
+    expect(banner.text()).toContain('c-denied');
+    expect(vm.installBlocked).toBe(true);
+  });
+
+  it('shows nothing and does not block when every check passes', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(true);
+    vi.mocked(installPermissionProblems).mockResolvedValueOnce([]);
+
+    const wrapper = await setup('install');
+    const vm = wrapper.vm as any;
+    vm.currentStep = 3;
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="install-permission-problems"]').exists()).toBe(false);
+    expect(vm.installBlocked).toBe(false);
   });
 });

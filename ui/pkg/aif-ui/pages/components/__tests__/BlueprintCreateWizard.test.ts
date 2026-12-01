@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import type { VueWrapper } from '@vue/test-utils';
-import type { App } from 'vue';
+import type { App, ComponentCustomProperties } from 'vue';
 import { Banner } from '@components/Banner';
 import BlueprintCreateWizard from '../BlueprintCreateWizard.vue';
 import { createBlueprint } from '../../../utils/blueprint-api';
 import type { BlueprintComponent, BlueprintSpec } from '../../../types/blueprint-types';
+import { hasAifVerb } from '../../../utils/access';
+
+// Allowed by default; the permission-gating tests below override it.
+vi.mock('../../../utils/access', () => ({ hasAifVerb: vi.fn().mockReturnValue(true) }));
 
 vi.mock('../../../utils/blueprint-api', async (original) => ({
   ...await original<typeof import('../../../utils/blueprint-api')>(), createBlueprint: vi.fn(),
@@ -144,5 +148,60 @@ describe('BlueprintCreateWizard configuration validity', () => {
 
     expect(createBlueprint).not.toHaveBeenCalled();
     expect(wrapper.findComponent(Banner).text()).toContain('a: the namespace of values source 1');
+  });
+});
+
+describe('BlueprintCreateWizard permission gating', () => {
+  async function mountGated(props: Record<string, unknown> = {}) {
+    const store = { getters: { 'i18n/t': (key: string) => key }, dispatch: vi.fn() };
+    const wrapper = mount(BlueprintCreateWizard, {
+      props,
+      global: {
+        config: {
+          globalProperties: {
+            $store: store, $router: { push: vi.fn() }, $route: { params: { cluster: 'local' }, query: {} },
+          } as unknown as ComponentCustomProperties,
+        },
+        stubs: {
+          Banner:                    true,
+          BlueprintBasicInfoStep:    true,
+          BlueprintAppSelectorStep:  true,
+          BlueprintConfigStep:       true,
+          BlueprintReviewCreateStep: true,
+        },
+      },
+    });
+
+    await flushPromises();
+
+    return wrapper;
+  }
+
+  afterEach(() => {
+    vi.mocked(hasAifVerb).mockReset().mockReturnValue(true);
+  });
+
+  it('cannot save without create on blueprints', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(false);
+
+    const wrapper = await mountGated();
+
+    expect((wrapper.vm as any).canCreate).toBe(false);
+  });
+
+  it('can save with create on blueprints', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(true);
+
+    const wrapper = await mountGated();
+
+    expect((wrapper.vm as any).canCreate).toBe(true);
+  });
+
+  it('edit mode also needs create, because Edit saves a new version', async () => {
+    vi.mocked(hasAifVerb).mockImplementation((_s, resource, method) => resource === 'blueprints' && method === 'POST');
+
+    const wrapper = await mountGated({ editName: 'my-blueprint' });
+
+    expect((wrapper.vm as any).canCreate).toBe(true);
   });
 });

@@ -11,7 +11,7 @@ import {
 } from './config/suseai';
 import type { RancherStore } from './types/rancher-types';
 import { checkOperatorConnection, setOperatorStore } from './utils/operator-config';
-import { invalidateAccessCache, CRTB_TYPE, LOCAL_CLUSTER } from './utils/access';
+import { invalidateAccessCache, CRTB_TYPE } from './utils/access';
 import { createAccessNavGuard } from './utils/nav-guard';
 
 export { PRODUCT } from './config/suseai';
@@ -34,14 +34,14 @@ export function init($plugin: IPlugin, store: RancherStore) {
     isMultiClusterApp: true,
     showClusterSwitcher: false,
     weight:            SUSEAI_PRODUCT.weight,
-    // Both conditions are AND-checked by Rancher's activeProducts getter.
-    // ifHaveType: users without CRTB schema access (standard users, cluster members)
-    // never see the icon.
-    // ifHaveGroup: the ai-factory.suse.com CRDs are management-cluster-scoped;
-    // downstream cluster owners do not have access to them in the management store,
-    // so they are excluded despite having CRTB access.
+    // ifHaveGroup: schema-existence check against the ai-factory.suse.com
+    // CRD group — the same idiom every first-party Rancher product uses
+    // (Apps, Fleet, Explorer), automatically correct for inherited custom
+    // roles and group principals. No longer paired with ifHaveType: CRTB_TYPE
+    // (an unrelated management-plane capability that would have kept
+    // excluding the new aif-viewer/editor/admin tiers from ever seeing the
+    // icon, since they have no reason to hold CRTB-create rights).
     // Navigation is further restricted by the nav guard below.
-    ifHaveType:  CRTB_TYPE,
     ifHaveGroup: AIFACTORY_API_GROUP,
     to: {
       name: `c-cluster-${PRODUCT}-${PAGE_TYPES.OVERVIEW}`,
@@ -78,19 +78,6 @@ export function init($plugin: IPlugin, store: RancherStore) {
   });
 
   basicType(BASIC_TYPES);
-
-  // Prefetch local-namespace CRTBs for users who have CRTB schema access, so
-  // the first navigation hits the Vuex cache rather than blocking on a network
-  // request inside the nav guard. Skipped for users without schema access to
-  // avoid a guaranteed 403 on every login.
-  //
-  // schemaFor's third argument is `allowThrow`, which defaults to true: with no
-  // schemas loaded at all it throws rather than returning null. init() runs
-  // before authentication, when the management store is empty, so the throw
-  // would escape and skip everything below.
-  if (store.getters?.['management/schemaFor']?.(CRTB_TYPE, false, false)) {
-    void store.dispatch('management/findAll', { type: CRTB_TYPE, opt: { namespaced: LOCAL_CLUSTER } });
-  }
 
   void checkOperatorConnection();
 }

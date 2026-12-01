@@ -53,8 +53,10 @@
           />
 
           <button
+            data-testid="blueprint-create"
             class="btn role-primary ml-auto"
             type="button"
+            :disabled="!canCreateBlueprint"
             @click="navigateCreate"
           >
             Create
@@ -156,6 +158,7 @@
               <button
                 class="btn role-primary btn-sm"
                 type="button"
+                :disabled="!canInstallBlueprint"
                 @click.stop="navigateInstall(family, versions)"
               >
                 Install
@@ -331,7 +334,7 @@ import { Banner } from '@components/Banner';
 import { Checkbox } from '@components/Form/Checkbox';
 import ActionMenuShell from '@shell/components/ActionMenuShell';
 import AppModal from '@shell/components/AppModal';
-import { isAdminUser } from '@shell/store/type-map';
+import { hasAifVerb } from '../utils/access';
 import {
   listBlueprints, deleteBlueprint, updateBlueprintDeprecated, groupBlueprintsByFamily, latestVersion, sourceFor,
 } from '../utils/blueprint-api';
@@ -380,8 +383,11 @@ export default defineComponent({
     const selectedCatalog  = ref<string>('');
     let catalogDefaultApplied = false;
 
-    // Global Administrator check — true only when the current user has globalRoleName === 'admin'.
-    const isAdmin = ref(false);
+    // What the current user may do with Blueprints (see checkPermissions).
+    const canCreateBlueprint  = ref(false);
+    const canUpdateBlueprint  = ref(false);
+    const canDeleteBlueprint  = ref(false);
+    const canInstallBlueprint = ref(false);
 
     // ── Helpers ────────────────────────────────────────────────────────────────
     function isDeprecated(bp: Blueprint): boolean {
@@ -743,38 +749,39 @@ export default defineComponent({
       return sourceFor(latestFor(versions));
     }
 
-    function checkAdminRole() {
-      try {
-        // Use Rancher's canonical admin detection (RBAC capability check) instead of
-        // matching user.id against a GlobalRoleBinding's userName. The latter breaks in
-        // production where user.id is a principal ID (e.g. "u-xxxxx") rather than the
-        // login username, so the global admin was only ever seen as a non-admin.
-        isAdmin.value = isAdminUser(vm.$store.getters);
-      } catch (e) {
-        console.warn('[SUSE-AI] checkAdminRole failed — admin actions will be hidden:', e);
-        isAdmin.value = false;
-      }
+    // Schema-based checks against AIF's own resources (same idiom as the nav
+    // gate, see utils/access.ts), one per action so a custom role composed of
+    // individual permissions gets exactly the actions it can perform.
+    // hasAifVerb fails closed on its own.
+    function checkPermissions() {
+      canCreateBlueprint.value  = hasAifVerb(vm.$store, 'blueprints', 'POST');
+      canUpdateBlueprint.value  = hasAifVerb(vm.$store, 'blueprints', 'PUT', 'resource');
+      canDeleteBlueprint.value  = hasAifVerb(vm.$store, 'blueprints', 'DELETE', 'resource');
+      canInstallBlueprint.value = hasAifVerb(vm.$store, 'aiworkloads', 'POST');
     }
 
     // ── Three-dot tile menu ────────────────────────────────────────────────────
     function tileActions(family: string, versions: Blueprint[]): any[] {
-      const actions: any[] = [
-        { action: 'copy', label: 'Copy', enabled: true },
-      ];
-      if (isAdmin.value) {
+      const actions: any[] = [];
+
+      // Copy and Edit both save a new Blueprint (Edit saves a new version), so
+      // both need create.
+      if (canCreateBlueprint.value) {
         actions.push(
-          { action: 'edit',      label: 'Edit',      enabled: true },
-          { action: 'deprecate', label: isSelectedDeprecated(family, versions) ? 'Undeprecate' : 'Deprecate', enabled: true },
+          { action: 'copy', label: 'Copy', enabled: true },
+          { action: 'edit', label: 'Edit', enabled: true },
         );
-        // Bundled and Fleet-managed blueprints are re-created on the next sync
-        // and must not be deleted from the GUI.
-        if (!isManagedBlueprint(selectedVersion(family, versions))) {
-          actions.push(
-            { divider: true, label: '', enabled: true },
-            { action: 'delete', label: 'Delete', enabled: true },
-          );
-        }
       }
+      if (canUpdateBlueprint.value) {
+        actions.push({ action: 'deprecate', label: isSelectedDeprecated(family, versions) ? 'Undeprecate' : 'Deprecate', enabled: true });
+      }
+      // Bundled and Fleet-managed blueprints are re-created on the next sync
+      // and must not be deleted from the GUI.
+      if (canDeleteBlueprint.value && !isManagedBlueprint(selectedVersion(family, versions))) {
+        if (actions.length) actions.push({ divider: true, label: '', enabled: true });
+        actions.push({ action: 'delete', label: 'Delete', enabled: true });
+      }
+
       return actions;
     }
 
@@ -822,7 +829,7 @@ export default defineComponent({
 
     onMounted(() => {
       refresh();
-      checkAdminRole();
+      checkPermissions();
       pollTimer = setInterval(silentRefresh, 10_000);
       window.addEventListener('keydown', handleKeydown);
     });
@@ -835,7 +842,7 @@ export default defineComponent({
     return {
       loading, error, operatorError, retryConnection,
       search, sortBy, sortedFamiliesWithSource, families, selectedVersions,
-      showDeprecated, isAdmin,
+      showDeprecated, canCreateBlueprint, canUpdateBlueprint, canDeleteBlueprint, canInstallBlueprint,
       catalogs, selectedCatalog, catalogOptions,
       deleteModal, deprecateModal,
       latestFor, isDeprecated, isSelectedDeprecated, visibleVersionsFor, versionLabel, componentCount, descriptionFor,

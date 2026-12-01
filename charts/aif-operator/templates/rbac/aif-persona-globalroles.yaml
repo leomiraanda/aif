@@ -1,0 +1,77 @@
+{{- if and (eq (include "aif-operator.personasEnabled" .) "true") (eq (include "aif-operator.aggregationEnabled" .) "true") }}
+{{- $embed := eq (include "aif-operator.personasEmbedLocalAccess" .) "true" }}
+apiVersion: management.cattle.io/v3
+kind: GlobalRole
+metadata:
+  name: {{ include "aif-operator.serviceName" (dict "context" . "suffix" "aif-viewer") }}
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+displayName: "AIF Viewer"
+description: "Read-only access to SUSE AI Factory resources."
+newUserDefault: false
+builtin: false
+rules:
+  {{- include "aif-operator.aifViewerRules" . | nindent 2 }}
+  {{- if $embed }}
+  {{- include "aif-operator.aifLocalAccessRules" . | nindent 2 }}
+  {{- end }}
+{{- if $embed }}
+namespacedRules:
+  {{- include "aif-operator.aifLocalAccessNamespacedRules" . | nindent 2 }}
+{{- end }}
+---
+apiVersion: management.cattle.io/v3
+kind: GlobalRole
+metadata:
+  name: {{ include "aif-operator.serviceName" (dict "context" . "suffix" "aif-editor") }}
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+displayName: "AIF Editor"
+description: "Deploy and manage SUSE AI Factory workloads and blueprints."
+newUserDefault: false
+builtin: false
+rules:
+  {{- include "aif-operator.aifEditorRules" . | nindent 2 }}
+  {{- if $embed }}
+  {{- include "aif-operator.aifLocalAccessRules" . | nindent 2 }}
+  {{- end }}
+{{- if $embed }}
+namespacedRules:
+  {{- include "aif-operator.aifLocalAccessNamespacedRules" . | nindent 2 }}
+inheritedFleetWorkspacePermissions:
+  {{- include "aif-operator.aifFleetWorkspacePermissions" . | nindent 2 }}
+{{- end }}
+---
+apiVersion: management.cattle.io/v3
+kind: GlobalRole
+metadata:
+  name: {{ include "aif-operator.serviceName" (dict "context" . "suffix" "aif-admin") }}
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+displayName: "AIF Administrator"
+description: "Full control of SUSE AI Factory, including platform settings and credentials."
+newUserDefault: false
+builtin: false
+rules:
+  {{- include "aif-operator.aifAdminRules" . | nindent 2 }}
+  {{- if $embed }}
+  {{- include "aif-operator.aifLocalAccessRules" . | nindent 2 }}
+  {{- end }}
+# Settings.vue's Secret pickers and token flows read and write core Secrets in
+# the operator's own namespace through Rancher's Steve API, which is a separate
+# authorization surface from authz.go's ai-factory.suse.com checks. Only
+# aif-admin needs this: viewer/editor never touch credentials. Always present,
+# independent of embedLocalAccess.
+namespacedRules:
+  {{ include "aif-operator.namespaceName" . }}:
+    - apiGroups: [""]
+      resources: ["secrets"]
+      verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- if $embed }}
+  {{- include "aif-operator.aifLocalAccessNamespacedRules" . | nindent 2 }}
+  {{- end }}
+{{- if $embed }}
+inheritedFleetWorkspacePermissions:
+  {{- include "aif-operator.aifFleetWorkspacePermissions" . | nindent 2 }}
+{{- end }}
+{{- end }}

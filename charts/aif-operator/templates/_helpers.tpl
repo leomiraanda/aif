@@ -53,6 +53,27 @@ aggregation key. A missing key means enabled, because the operator requires it.
 {{- end }}
 
 {{/*
+Whether the aif-viewer/editor/admin ClusterRoles and GlobalRoles render, as
+the string "true" or "false".
+nil-safe: a helm upgrade --reuse-values from before this chart version has no
+rbac key at all. A missing key means enabled — this is a first-class RBAC
+deliverable, not an opt-in helper (see values.yaml's rbac.personas comment).
+*/}}
+{{- define "aif-operator.personasEnabled" -}}
+{{- dig "personas" "enable" true (.Values.rbac | default dict) -}}
+{{- end }}
+
+{{/*
+Whether the AIF GlobalRoles also carry the minimal local-cluster grants the
+extension needs (see aif-operator.aifLocalAccessRules), as "true" or "false".
+When false, users additionally need Cluster Member (or higher) on local.
+nil-safe for helm upgrade --reuse-values, like personasEnabled.
+*/}}
+{{- define "aif-operator.personasEmbedLocalAccess" -}}
+{{- dig "personas" "embedLocalAccess" true (.Values.rbac | default dict) -}}
+{{- end }}
+
+{{/*
 Name of the Secret Rancher writes the aggregation tunnel connection into.
 */}}
 {{- define "aif-operator.aggregationSecretName" -}}

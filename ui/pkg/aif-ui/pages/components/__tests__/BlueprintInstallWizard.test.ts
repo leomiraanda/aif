@@ -14,6 +14,9 @@ import { getBlueprint } from '../../../utils/blueprint-api';
 import { listAIWorkloads, getRegistryStatus, getCapabilities } from '../../../utils/operator-api';
 import { fetchUserNamespaces } from '../../../services/rancher-apps';
 import { listCatalogApps } from '../../../services/cluster-service';
+import { hasAifVerb } from '../../../utils/access';
+
+vi.mock('../../../utils/access', () => ({ hasAifVerb: vi.fn().mockReturnValue(true) }));
 
 vi.mock('../../../utils/blueprint-api', async (original) => ({
   ...await original<typeof import('../../../utils/blueprint-api')>(), getBlueprint: vi.fn(),
@@ -306,5 +309,23 @@ describe('blueprint install wizard advanced customization capability', () => {
     vi.mocked(getCapabilities).mockReturnValue(new Promise(() => undefined));
     const { step } = await customizeStepIn('install');
     expect(step.props('advancedEditable')).toBe(false);
+  });
+});
+
+describe('Blueprint install permission gating', () => {
+  it('install mode needs create on aiworkloads', async () => {
+    vi.mocked(hasAifVerb).mockImplementation((_s, resource, method) => !(resource === 'aiworkloads' && method === 'POST'));
+
+    const wrapper = await setup('install');
+
+    expect((wrapper.vm as any).canSubmit).toBe(false);
+  });
+
+  it('manage mode needs update on aiworkloads, not create', async () => {
+    vi.mocked(hasAifVerb).mockImplementation((_s, resource, method) => resource === 'aiworkloads' && method === 'PUT');
+
+    const wrapper = await setup('manage');
+
+    expect((wrapper.vm as any).canSubmit).toBe(true);
   });
 });

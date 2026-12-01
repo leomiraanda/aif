@@ -10,15 +10,18 @@ import { fetchStaticCatalog } from '../../services/static-catalog';
 import { fetchManagedRepos } from '../../services/app-collection';
 import { listChartVersionEntries } from '../../services/rancher-apps';
 import type { AppCollectionItem, ManagedRepo } from '../../services/app-collection';
+import { hasAifVerb } from '../../utils/access';
+
+vi.mock('../../utils/access', () => ({ hasAifVerb: vi.fn().mockReturnValue(true) }));
 
 vi.mock('../../formatters/AppLabels.vue', () => ({ default: { template: '<span />' } }));
 vi.mock('../../pages/components/RepositoryHealthBanner.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('../../components/AppDetailPanel.vue', () => ({
   default: {
     name:     'AppDetailPanel',
-    props:    ['app', 'unavailable', 'availabilityMessage', 'settingsLink', 'versions', 'versionsLoading', 'versionsError'],
+    props:    ['app', 'unavailable', 'availabilityMessage', 'settingsLink', 'versions', 'versionsLoading', 'versionsError', 'installDisabled'],
     emits:    ['close', 'select-version'],
-    template: `<div data-testid="detail-panel" :data-slug="app.slug_name">
+    template: `<div data-testid="detail-panel" :data-slug="app.slug_name" :data-install-disabled="String(!!installDisabled)">
       <button data-testid="panel-version" @click="$emit('select-version', '1.0.0')" />
       <button data-testid="panel-close" @click="$emit('close')" />
     </div>`,
@@ -392,5 +395,32 @@ describe('Apps page - detail panel and Install buttons', () => {
     const text = tileFor(wrapper, 'Ready App').text();
     expect(text).not.toContain('3.1.3');
     expect(text).not.toContain(new Date(lastUpdated).toLocaleDateString());
+  });
+
+  describe('without create on aiworkloads (e.g. aif-viewer)', () => {
+    beforeEach(() => vi.mocked(hasAifVerb).mockReturnValue(false));
+    afterEach(() => vi.mocked(hasAifVerb).mockReturnValue(true));
+
+    it('disables the tile Install button and does not navigate', async () => {
+      const { wrapper, push } = await setup({ apps: [readyApp], repos });
+      const install = tileFor(wrapper, 'Ready App').find('[data-testid="app-install"]');
+
+      expect(install.attributes('disabled')).toBeDefined();
+      await install.trigger('click');
+      await flushPromises();
+      expect(push).not.toHaveBeenCalled();
+    });
+
+    it('still opens the detail panel, with installing disabled and version clicks ignored', async () => {
+      const { wrapper, push } = await setup({ apps: [readyApp], repos });
+
+      await tileFor(wrapper, 'Ready App').trigger('click');
+      const panel = wrapper.find('[data-testid="detail-panel"]');
+
+      expect(panel.attributes('data-install-disabled')).toBe('true');
+      await wrapper.find('[data-testid="panel-version"]').trigger('click');
+      await flushPromises();
+      expect(push).not.toHaveBeenCalled();
+    });
   });
 });

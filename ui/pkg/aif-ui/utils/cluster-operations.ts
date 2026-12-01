@@ -223,14 +223,18 @@ export async function getClusterCapabilities(
       // Helm CRDs not available
     }
     
-    // Check permissions
-    try {
-      // const canListSecrets = await checkPermission(clusterId, 'secrets', 'list');
-      // capabilities.canAccessSecrets = canListSecrets;
-      capabilities.canAccessSecrets = true; // Placeholder
-    } catch (error) {
-      // Permission check failed
-    }
+    // No real permission check is implemented here — a per-cluster REST
+    // mechanism to reach an arbitrary downstream cluster's own Steve API
+    // does exist elsewhere in this file (`/k8s/clusters/${clusterId}/v1/...`,
+    // e.g. getClusterContext above), but nothing currently wires it up into
+    // a schema/SelfSubjectAccessReview-based secrets check. Note also that
+    // this function (getClusterCapabilities) has no production callers today
+    // — grepped the whole UI package, only this definition and its test
+    // reference it — so this value has no runtime effect either way.
+    // Defaulting to false (deny) rather than the previous hardcoded true is
+    // still the correct call if/when a caller is added, consistent with
+    // SUSEAI-1096's "access must default to denied" requirement.
+    capabilities.canAccessSecrets = false;
     
     return capabilities;
   } catch (error) {

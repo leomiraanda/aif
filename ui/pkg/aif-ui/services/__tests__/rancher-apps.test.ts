@@ -3,6 +3,7 @@ import {
   ensurePullSecretOnAllSAs,
   ensureServiceAccountPullSecret,
   listGitClusterRepoNames,
+  listNamespaces,
   listServiceAccounts,
   waitForAppUninstall,
 } from '../rancher-apps';
@@ -591,5 +592,23 @@ describe('listGitClusterRepoNames', () => {
     const store = { dispatch: vi.fn().mockResolvedValue({ data: { items } }) } as unknown as Dispatchable;
 
     expect(await listGitClusterRepoNames(store)).toEqual(['overlays', 'https-upper']);
+  });
+});
+
+describe('listNamespaces', () => {
+  // Steve filters the list to namespaces the user can see; the raw
+  // /api/v1/namespaces list needs cluster-wide access and 403s for Project Members.
+  it('uses the Steve endpoint for the local cluster', async () => {
+    const store = { dispatch: vi.fn().mockResolvedValue({ data: [{ metadata: { name: 'team-a' } }] }) };
+
+    await expect(listNamespaces(store as Dispatchable, 'local')).resolves.toEqual(['team-a']);
+    expect(store.dispatch.mock.calls[0][1].url).toMatch(/^\/v1\/namespaces\?/);
+  });
+
+  it('uses the Steve endpoint through the cluster proxy for a downstream cluster', async () => {
+    const store = { dispatch: vi.fn().mockResolvedValue({ data: [{ metadata: { name: 'team-b' } }] }) };
+
+    await expect(listNamespaces(store as Dispatchable, 'c-abc')).resolves.toEqual(['team-b']);
+    expect(store.dispatch.mock.calls[0][1].url).toMatch(/^\/k8s\/clusters\/c-abc\/v1\/namespaces\?/);
   });
 });

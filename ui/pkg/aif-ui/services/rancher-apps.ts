@@ -490,10 +490,14 @@ export const SYSTEM_NAMESPACE_PREFIXES = [
   'neuvector', 'ingress-', 'cert-manager',
 ];
 
+// Uses Steve rather than the raw Kubernetes API: Steve returns the namespaces
+// the user can see (e.g. a Project Member's own namespaces), while the raw
+// cluster-wide list needs cluster-scope access and 403s for everyone else.
 export async function listNamespaces($store: Dispatchable, clusterId: string): Promise<string[]> {
+  const query = 'limit=5000&exclude=metadata.managedFields';
   const url = clusterId === 'local'
-    ? '/api/v1/namespaces?limit=5000'
-    : `/k8s/clusters/${encodeURIComponent(clusterId)}/api/v1/namespaces?limit=5000`;
+    ? `/v1/namespaces?${ query }`
+    : `/k8s/clusters/${encodeURIComponent(clusterId)}/v1/namespaces?${ query }`;
   const res = await $store.dispatch('rancher/request', { url, timeout: TIMEOUT_VALUES.CLUSTER });
   const items = res?.data?.items || res?.data || res?.items || [];
 

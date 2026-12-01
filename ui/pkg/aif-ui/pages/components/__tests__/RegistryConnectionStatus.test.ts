@@ -63,7 +63,7 @@ async function runTest(wrapper: ReturnType<typeof mount>) {
   await flushPromises();
 }
 
-function mountRCS(props: { target: string; configuration: Record<string, unknown>; repoName?: string; testChart?: string }) {
+function mountRCS(props: { target: string; configuration: Record<string, unknown>; repoName?: string; testChart?: string; readOnly?: boolean }) {
   const store = { dispatch: vi.fn(async (_action, request) => request.url === CLUSTERREPOS_URL ? { items: [] } : {}) };
   const wrapper = mount(RegistryConnectionStatus, {
     props,
@@ -437,5 +437,25 @@ describe('Settings registry diagnostics - customRepo target', () => {
       await runTest(wrapper);
       expect(wrapper.find('[data-testid="private-network-hint"]').exists()).toBe(false);
     });
+  });
+});
+
+describe('read-only (no Settings write access)', () => {
+  // Test calls validate-chart-access, which the operator authorizes as
+  // `update settings`; a read-only user would only get a 403.
+  it('disables Test and does not call the operator', async () => {
+    const wrapper = mountRCS({ target: 'suseRegistry', configuration, readOnly: true });
+    const test = wrapper.get('.verification-actions button');
+
+    expect(test.attributes('disabled')).toBeDefined();
+    await test.trigger('click');
+    await flushPromises();
+    expect(validateChartAccess).not.toHaveBeenCalled();
+  });
+
+  it('keeps Test enabled by default', () => {
+    const wrapper = mountRCS({ target: 'suseRegistry', configuration });
+
+    expect(wrapper.get('.verification-actions button').attributes('disabled')).toBeUndefined();
   });
 });

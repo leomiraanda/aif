@@ -161,6 +161,7 @@
               type="button"
               class="app-detail-version"
               data-testid="app-detail-version"
+              :disabled="installDisabled"
               @click="$emit('select-version', entry.version)"
             >
               <span class="app-detail-version-number">{{ entry.version }}</span>
@@ -216,6 +217,11 @@ export default defineComponent({
       required: true,
     },
     unavailable: {
+      type:    Boolean,
+      default: false,
+    },
+    // True when the user may browse but not install (e.g. aif-viewer).
+    installDisabled: {
       type:    Boolean,
       default: false,
     },

@@ -14,6 +14,7 @@ import { createBlueprint, buildBlueprintSpec } from '../../utils/blueprint-api';
 import { operatorErrorMessage } from '../../utils/operator-config';
 import { validateDependsOn } from '../../validators/blueprint';
 import { validateComponentsValuesFrom, valuesFromErrorMessage } from '../../utils/values-from';
+import { hasAifVerb } from '../../utils/access';
 import { PRODUCT } from '../../config/suseai';
 
 interface Props {
@@ -26,6 +27,9 @@ const props  = defineProps<Props>();
 const vm     = getCurrentInstance()!.proxy as any;
 const router = vm.$router;
 const route  = vm.$route;
+
+// Both create and edit POST a new Blueprint (edit saves a new version).
+const canCreate = computed(() => hasAifVerb(vm.$store, 'blueprints', 'POST'));
 
 const t = useT();
 // Steps unmount on navigation; overlay drafts outlive them here.
@@ -219,7 +223,7 @@ const reviewForm = computed<BlueprintSpec>(() => buildBlueprintSpec(basicInfo.va
       <button
         v-else
         class="btn role-primary"
-        :disabled="submitting || !wizardSteps[3].ready"
+        :disabled="submitting || !canCreate || !wizardSteps[3].ready"
         @click="onCreate"
       >
         <i v-if="submitting" class="icon icon-spinner icon-spin mr-5" />

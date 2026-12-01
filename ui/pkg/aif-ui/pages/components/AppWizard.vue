@@ -31,6 +31,8 @@ import { fetchSuseAiApps, resolveInstallRepoName, getLibraryForClusterRepo, isMa
 import { installRecordingWorkloadsFirst } from '../../services/helm-install-order';
 import { isChartArchiveOversized } from '../../services/chart-values';
 import { createAIWorkload, updateAIWorkload, listAIWorkloads, getRegistryStatus } from '../../utils/operator-api';
+import { hasAifVerb } from '../../utils/access';
+import { installPermissionProblems, type InstallPermissionProblem } from '../../utils/access-review';
 import { operatorErrorMessage } from '../../utils/operator-config';
 import { adaptPullSecretShapeForChart, mergeImagePullSecrets, operatorPullSecretNames } from '../../utils/pull-secrets';
 import { useFleetGitConfigured } from '../../composables/useFleetGitConfigured';
@@ -68,6 +70,19 @@ const props = withDefaults(defineProps<Props>(), {
 const vm = getCurrentInstance()!.proxy as any;
 const store = vm.$store;
 const router = vm.$router;
+
+// Gates the Install/Finish button on the AIF CRD layer, independent of the
+// Project-Member/Fleet-workspace grants the install itself also needs (see
+// the required-role-bundle note in the RBAC roadmap doc) — this check alone
+// does not guarantee the install succeeds, only that the user may attempt it.
+// GitOps additionally calls publishToFleetGit (POST /api/v1/git/publish),
+// which authz.go gates on `update` on settings — aif-editor doesn't have
+// that (by design, per the role ticket), so without this check an editor
+// would see an enabled Install button for GitOps and only discover the
+// 403 after clicking, deep in the flow.
+const canCreateWorkload = computed(() =>
+  hasAifVerb(store, 'aiworkloads', 'POST') &&
+  (form.value.deployType !== 'GitOps' || hasAifVerb(store, 'settings', 'PUT', 'resource')));
 const route = vm.$route;
 
 const t = useT();
@@ -160,6 +175,50 @@ const wizardSteps = computed(() => [
 ]);
 
 const currentStep = ref(0);
+
+// Permissions the install needs outside AIF's own resources (target namespace
+// for Helm, Fleet workspace for FleetBundle), checked on the Review step so a
+// missing grant is a clear message rather than a 403 halfway through.
+const installProblems = ref<InstallPermissionProblem[]>([]);
+const checkingInstallPermissions = ref(false);
+let installCheckRun = 0;
+
+watch(
+  () => [currentStep.value, form.value.deployType, form.value.namespace, form.value.clusters.join(',')],
+  async() => {
+    if (currentStep.value !== 3) return;
+    const run = ++installCheckRun;
+
+    checkingInstallPermissions.value = true;
+    const problems = await installPermissionProblems(store, {
+      strategy:  form.value.deployType,
+      clusters:  form.value.clusters,
+      namespace: form.value.namespace,
+    });
+
+    if (run !== installCheckRun) return;
+    installProblems.value = problems;
+    checkingInstallPermissions.value = false;
+  },
+);
+
+const installBlocked = computed(() => checkingInstallPermissions.value || installProblems.value.length > 0);
+
+const installProblemMessages = computed(() => installProblems.value.map(({ clusterId, reason }) => {
+  const args = { cluster: clusterDisplayName(clusterId), namespace: form.value.namespace };
+
+  if (reason === 'fleet-local') {
+    return t('suseai.wizard.permissions.fleetLocal',
+      'Fleet installs to {cluster} need a Rancher administrator: its Fleet workspace (fleet-local) is admin-only. Use the Helm strategy instead.', args);
+  }
+  if (reason === 'fleet-workspace') {
+    return t('suseai.wizard.permissions.fleetWorkspace',
+      'You cannot create Fleet HelmOps for {cluster}. Ask an administrator for the AIF Editor role or Fleet workspace access.', args);
+  }
+
+  return t('suseai.wizard.permissions.namespace',
+    'You cannot install into namespace "{namespace}" on {cluster}. You need Project Member (or higher) on the project that namespace belongs to. A new namespace belongs to no project, so pick an existing namespace from one of your projects.', args);
+}));
 
 // Restore persisted state
 const saved = persistLoad<{ step?: number; form?: Partial<WizardForm> }>(PKEY, {}, TTL);
@@ -1739,6 +1798,16 @@ function previousStep() {
             :cluster-names="clusterNames"
             :values="form.values"
           />
+          <Banner
+            v-if="currentStep === 3 && installProblems.length"
+            data-testid="install-permission-problems"
+            color="warning"
+            class="mt-20"
+          >
+            <ul class="m-0">
+              <li v-for="msg in installProblemMessages" :key="msg">{{ msg }}</li>
+            </ul>
+          </Banner>
         </div>
       </div>
 
@@ -1764,7 +1833,7 @@ function previousStep() {
         <button
           v-if="currentStep === 0 || currentStep === 1 || currentStep === 2"
           class="btn role-primary"
-          :disabled="!wizardSteps[currentStep].ready"
+          :disabled="!wizardSteps[currentStep].ready || !canCreateWorkload"
           @click="nextStep"
         >
           Next
@@ -1773,7 +1842,7 @@ function previousStep() {
         <button
           v-else-if="currentStep === 3"
           class="btn role-primary"
-          :disabled="!wizardSteps[currentStep].ready || submitting"
+          :disabled="!wizardSteps[currentStep].ready || !canCreateWorkload || installBlocked || submitting"
           @click="onWizardFinish"
         >
           <i v-if="submitting" class="icon icon-spinner icon-spin mr-5" />

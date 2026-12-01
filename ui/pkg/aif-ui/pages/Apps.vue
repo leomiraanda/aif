@@ -164,6 +164,7 @@
                 class="btn role-primary btn-sm"
                 type="button"
                 data-testid="app-install"
+                :disabled="!canInstall"
                 @click.stop="installApp(app)"
                 @keydown.enter.stop
                 @keydown.space.stop
@@ -241,6 +242,7 @@
                     class="btn role-primary btn-sm"
                     type="button"
                     data-testid="app-install"
+                    :disabled="!canInstall"
                     @click.stop="installApp(app)"
                     @keydown.enter.stop
                     @keydown.space.stop
@@ -326,6 +328,7 @@
             :versions="detailVersions"
             :versions-loading="detailVersionsLoading"
             :versions-error="detailVersionsError"
+            :install-disabled="!canInstall"
             @select-version="(version) => installApp(detailApp, version)"
             @close="closeDetail"
           />
@@ -353,6 +356,7 @@ import { fetchStaticCatalog } from '../services/static-catalog';
 import { listChartVersionEntries } from '../services/rancher-apps';
 import type { ChartVersionEntry } from '../services/rancher-apps';
 import { getUseStaticCatalog, loadOperatorConfig } from '../utils/operator-config';
+import { hasAifVerb } from '../utils/access';
 import { resolveCatalogLogo, onCatalogLogoError } from '../utils/catalog-logo';
 import { readLibraryFilter, withLibraryFilter } from '../utils/catalog-route';
 
@@ -367,6 +371,10 @@ export default defineComponent({
     const store = (vm as any)?.proxy?.$store;
     const route = (vm as any)?.proxy?.$route;
     const currentClusterId = (route?.params?.cluster as string) || 'local';
+
+    // Installing creates an AIWorkload; read-only users (aif-viewer) can browse
+    // the catalog and app details but not start an install.
+    const canInstall = computed(() => hasAifVerb(store, 'aiworkloads', 'POST'));
 
     // State
     const loading = ref(true);
@@ -662,7 +670,7 @@ export default defineComponent({
     );
 
     const installApp = async (app: AppCollectionItem, version?: string) => {
-      if (isUnavailable(app)) return;
+      if (isUnavailable(app) || !canInstall.value) return;
       const route: RouteLocationRaw = {
         name:   `c-cluster-suseai-install`,
         params: {
@@ -787,6 +795,7 @@ export default defineComponent({
       // Methods
       refresh,
       installApp,
+      canInstall,
       detailApp,
       detailVersions,
       detailVersionsLoading,

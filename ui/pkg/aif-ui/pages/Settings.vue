@@ -7,9 +7,10 @@ import Loading          from '@shell/components/Loading';
 import { LabeledInput } from '@components/Form/LabeledInput';
 import { Checkbox }     from '@components/Form/Checkbox';
 import LabeledSelect    from '@shell/components/form/LabeledSelect';
-import SecretSelector   from '@shell/components/form/SecretSelector';
+import SecretRefField   from '../components/SecretRefField.vue';
 import RegistryConnectionStatus from './components/RegistryConnectionStatus.vue';
 import { getSettings, putSettings, validateCredentials } from '../utils/operator-api';
+import { hasAifVerb } from '../utils/access';
 import {
   loadOperatorConfig, getOperatorNamespace, isOperatorNotFound, operatorErrorMessage,
 } from '../utils/operator-config';
@@ -63,7 +64,7 @@ export default {
     LabeledInput,
     Checkbox,
     LabeledSelect,
-    SecretSelector,
+    SecretRefField,
     RegistryConnectionStatus,
   },
 
@@ -109,7 +110,6 @@ export default {
       fetchErrorMessage: null,
       errors:            [],
       saveAttempted:     false,
-      mode:              'edit',
       settingsRevision:  0,
       expanded:          {
         repositories:   true,
@@ -132,6 +132,19 @@ export default {
   computed: {
     settingsNamespace() {
       return getOperatorNamespace();
+    },
+
+    // Gates Save and the credential-validation probes, which act with the
+    // operator's own stored credentials — equivalent to managing Settings,
+    // per operator/internal/api/authz.go's DefaultRules.
+    canManageSettings() {
+      return hasAifVerb(this.$store, 'settings', 'PUT', 'resource');
+    },
+
+    // Form mode for every field on the page: read-only for users who can view
+    // Settings but not change them (aif-viewer, aif-editor).
+    mode() {
+      return this.canManageSettings ? 'edit' : 'view';
     },
 
     defaultCatalogStatusLabel() {
@@ -754,7 +767,7 @@ export default {
           </p>
           <div class="row mb-15">
             <div class="col span-8">
-              <SecretSelector
+              <SecretRefField
                 :value="toSelectorValue(spec.applicationCollection.userSecretRef)"
                 :namespace="settingsNamespace"
                 :show-key-selector="true"
@@ -771,7 +784,7 @@ export default {
           </p>
           <div class="row mb-15">
             <div class="col span-8">
-              <SecretSelector
+              <SecretRefField
                 :value="toSelectorValue(spec.applicationCollection.tokenSecretRef)"
                 :namespace="settingsNamespace"
                 :show-key-selector="true"
@@ -788,7 +801,7 @@ export default {
           </p>
           <div class="row mb-15">
             <div class="col span-8">
-              <SecretSelector
+              <SecretRefField
                 :value="toSelectorValue(spec.applicationCollection.caBundleSecretRef)"
                 :namespace="settingsNamespace"
                 :show-key-selector="true"
@@ -816,6 +829,7 @@ export default {
           </div>
 
           <RegistryConnectionStatus
+            :read-only="!canManageSettings"
             :key="`applicationCollection-${settingsRevision}`"
             target="applicationCollection"
             :configuration="registryConfiguration('applicationCollection')"
@@ -865,7 +879,7 @@ export default {
           </p>
           <div class="row mb-15">
             <div class="col span-8">
-              <SecretSelector
+              <SecretRefField
                 :value="toSelectorValue(spec.suseRegistry.userSecretRef)"
                 :namespace="settingsNamespace"
                 :show-key-selector="true"
@@ -882,7 +896,7 @@ export default {
           </p>
           <div class="row mb-15">
             <div class="col span-8">
-              <SecretSelector
+              <SecretRefField
                 :value="toSelectorValue(spec.suseRegistry.tokenSecretRef)"
                 :namespace="settingsNamespace"
                 :show-key-selector="true"
@@ -899,7 +913,7 @@ export default {
           </p>
           <div class="row mb-15">
             <div class="col span-8">
-              <SecretSelector
+              <SecretRefField
                 :value="toSelectorValue(spec.suseRegistry.caBundleSecretRef)"
                 :namespace="settingsNamespace"
                 :show-key-selector="true"
@@ -929,6 +943,7 @@ export default {
           </div>
 
           <RegistryConnectionStatus
+            :read-only="!canManageSettings"
             :key="`suseRegistry-${settingsRevision}`"
             target="suseRegistry"
             :configuration="registryConfiguration('suseRegistry')"
@@ -980,7 +995,7 @@ export default {
           </p>
           <div class="row mb-15">
             <div class="col span-8">
-              <SecretSelector
+              <SecretRefField
                 :value="toSelectorValue(spec.nvidia.userSecretRef)"
                 :namespace="settingsNamespace"
                 :show-key-selector="true"
@@ -997,7 +1012,7 @@ export default {
           </p>
           <div class="row mb-15">
             <div class="col span-8">
-              <SecretSelector
+              <SecretRefField
                 :value="toSelectorValue(spec.nvidia.tokenSecretRef)"
                 :namespace="settingsNamespace"
                 :show-key-selector="true"
@@ -1014,7 +1029,7 @@ export default {
           </p>
           <div class="row mb-15">
             <div class="col span-8">
-              <SecretSelector
+              <SecretRefField
                 :value="toSelectorValue(spec.nvidia.caBundleSecretRef)"
                 :namespace="settingsNamespace"
                 :show-key-selector="true"
@@ -1027,6 +1042,7 @@ export default {
           </div>
 
           <RegistryConnectionStatus
+            :read-only="!canManageSettings"
             :key="`nvidia-${settingsRevision}`"
             target="nvidia"
             :configuration="registryConfiguration('nvidia')"
@@ -1140,7 +1156,7 @@ export default {
               </p>
               <div class="row mb-15">
                 <div class="col span-8">
-                  <SecretSelector
+                  <SecretRefField
                     :value="toSelectorValue(repo.sshKeySecretRef)"
                     :namespace="settingsNamespace"
                     :show-key-selector="true"
@@ -1162,7 +1178,7 @@ export default {
               </p>
               <div class="row mb-15">
                 <div class="col span-8">
-                  <SecretSelector
+                  <SecretRefField
                     :value="toSelectorValue(repo.userSecretRef)"
                     :namespace="settingsNamespace"
                     :show-key-selector="true"
@@ -1179,7 +1195,7 @@ export default {
               </p>
               <div class="row mb-15">
                 <div class="col span-8">
-                  <SecretSelector
+                  <SecretRefField
                     :value="toSelectorValue(repo.tokenSecretRef)"
                     :namespace="settingsNamespace"
                     :show-key-selector="true"
@@ -1197,7 +1213,7 @@ export default {
             </p>
             <div class="row mb-15">
               <div class="col span-8">
-                <SecretSelector
+                <SecretRefField
                   :value="toSelectorValue(repo.caBundleSecretRef)"
                   :namespace="settingsNamespace"
                   :show-key-selector="true"
@@ -1234,13 +1250,14 @@ export default {
             </div>
 
             <RegistryConnectionStatus
+            :read-only="!canManageSettings"
               v-model:test-chart="repo.testChart"
               :target="'customRepo'"
               :configuration="customRepoConfiguration(repo)"
               :repo-name="repo.name"
             />
 
-            <div class="row mt-10 mb-10">
+            <div v-if="canManageSettings" class="row mt-10 mb-10">
               <div class="col span-12">
                 <button
                   type="button"
@@ -1256,6 +1273,7 @@ export default {
           </div>
 
           <button
+            v-if="canManageSettings"
             type="button"
             data-testid="add-custom-repo"
             class="btn role-secondary mt-10"
@@ -1361,7 +1379,7 @@ export default {
               <p class="text-label mb-5">
                 {{ t('suseai.pages.settings.sections.fleet.credSecretRef.label') }}
               </p>
-              <SecretSelector
+              <SecretRefField
                 :value="toSelectorValue(spec.fleet.credSecretRef)"
                 :namespace="settingsNamespace"
                 :show-key-selector="true"
@@ -1378,7 +1396,7 @@ export default {
               <p class="text-label mb-5">
                 {{ t('suseai.pages.settings.sections.fleet.caBundleSecretRef.label') }}
               </p>
-              <SecretSelector
+              <SecretRefField
                 :value="toSelectorValue(spec.fleet.caBundleSecretRef)"
                 :namespace="settingsNamespace"
                 :show-key-selector="true"
@@ -1395,7 +1413,7 @@ export default {
               <AsyncButton
                 mode="edit"
                 :action-label="t('suseai.pages.settings.test.button')"
-                :disabled="!canTest('gitops')"
+                :disabled="!canTest('gitops') || !canManageSettings"
                 @click="cb => runTest('gitops', { repoURL: spec.fleet.repoURL, branch: spec.fleet.branch, authType: spec.fleet.authType, username: spec.fleet.username, credSecretRef: spec.fleet.credSecretRef, caBundleSecretRef: spec.fleet.caBundleSecretRef }, cb)"
               />
               <span
@@ -1524,6 +1542,7 @@ export default {
                 class="col span-1 trash-col"
               >
                 <button
+                  v-if="canManageSettings"
                   type="button"
                   class="btn role-secondary"
                   :aria-label="t('suseai.pages.settings.sections.blueprintCatalogs.custom.remove')"
@@ -1540,7 +1559,7 @@ export default {
             </p>
             <div class="row mb-15">
               <div class="col span-8">
-                <SecretSelector
+                <SecretRefField
                   :value="toSelectorValue(cat.credSecretRef)"
                   :namespace="settingsNamespace"
                   :show-key-selector="true"
@@ -1557,7 +1576,7 @@ export default {
             </p>
             <div class="row mb-15">
               <div class="col span-8">
-                <SecretSelector
+                <SecretRefField
                   :value="toSelectorValue(cat.caBundleSecretRef)"
                   :namespace="settingsNamespace"
                   :show-key-selector="true"
@@ -1587,7 +1606,9 @@ export default {
           </div>
 
           <button
+            v-if="canManageSettings"
             type="button"
+            data-testid="add-catalog"
             class="btn role-secondary"
             @click="addCatalog()"
           >
@@ -1598,7 +1619,9 @@ export default {
 
       <div class="footer-bar">
         <AsyncButton
+          data-testid="save-settings"
           :action-label="t('suseai.pages.settings.apply')"
+          :disabled="!canManageSettings"
           @click="save"
         />
       </div>

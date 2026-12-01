@@ -18,6 +18,7 @@ import {
   missingCredentialsForBlueprint, existingReleasesByComponent, type RequiredCredential,
 } from '../../utils/blueprint-preflight';
 import { listCatalogApps } from '../../services/cluster-service';
+import { hasAifVerb } from '../../utils/access';
 import { crNameForCluster, defaultInstallNamespace } from '../../utils/workload-name';
 import { useFleetGitConfigured } from '../../composables/useFleetGitConfigured';
 import { useClusterDisplayNames } from '../../composables/useClusterDisplayNames';
@@ -36,6 +37,12 @@ const vm      = getCurrentInstance()!.proxy as any;
 const store   = vm.$store;
 const router  = vm.$router;
 const route   = vm.$route;
+
+// Installing creates an AIWorkload; managing an existing deployment updates it.
+// The operator delivers the Blueprint server-side, so no other grant is needed.
+const canSubmit = computed(() => (props.mode === 'manage'
+  ? hasAifVerb(store, 'aiworkloads', 'PUT', 'resource')
+  : hasAifVerb(store, 'aiworkloads', 'POST')));
 
 const t = useT();
 // Steps unmount on navigation; overlay drafts outlive them here.
@@ -433,7 +440,7 @@ function onProgressCancel() { showProgressModal.value = false; }
         <button
           v-else
           class="btn role-primary"
-          :disabled="submitting || clusters.length === 0 || (missingCreds.length > 0 && props.mode === 'install')"
+          :disabled="submitting || !canSubmit || clusters.length === 0 || (missingCreds.length > 0 && props.mode === 'install')"
           @click="onInstall"
         >
           <i v-if="submitting" class="icon icon-spinner icon-spin mr-5" />
