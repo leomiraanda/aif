@@ -6,6 +6,7 @@ export interface AccessCheck {
   group:      string;
   resource:   string;
   namespace?: string;
+  name?:      string;
 }
 
 /**
@@ -35,7 +36,7 @@ export async function canI(store: Dispatchable, check: AccessCheck): Promise<boo
   }
 }
 
-export type InstallPermissionReason = 'namespace' | 'fleet-workspace' | 'fleet-local';
+export type InstallPermissionReason = 'cluster-owner' | 'namespace' | 'fleet-workspace' | 'fleet-local';
 
 export interface InstallPermissionProblem {
   clusterId: string;
@@ -43,9 +44,26 @@ export interface InstallPermissionProblem {
 }
 
 /**
- * Checks, before an install starts, the permissions it needs outside AIF's own
- * resources, so a missing grant shows up as a clear message on the Review step
- * instead of a 403 halfway through the install.
+ * Clusters the user may not deploy to. Mirrors the operator's own check
+ * (operator/internal/api/targets.go): deploying to a cluster requires update on
+ * its Rancher Cluster object in local, which Rancher grants to Cluster Owners.
+ */
+export async function clusterOwnershipProblems(store: Dispatchable, clusters: string[]): Promise<InstallPermissionProblem[]> {
+  const unique = [...new Set(clusters)];
+  const results = await Promise.all(unique.map(async(clusterId) => ({
+    clusterId,
+    ok: await canI(store, {
+      clusterId: 'local', verb: 'update', group: 'management.cattle.io', resource: 'clusters', name: clusterId,
+    }),
+  })));
+
+  return results.filter((r) => !r.ok).map((r) => ({ clusterId: r.clusterId, reason: 'cluster-owner' as const }));
+}
+
+/**
+ * Checks, before an install starts, the permissions it needs, so a missing
+ * grant shows up as a clear message on the Review step instead of a 403
+ * halfway through the install. Cluster ownership first (every strategy), then:
  *
  *  - Helm: the chart is installed with the user's own identity on each target
  *    cluster, so they need write access in the target namespace (Project
@@ -53,10 +71,22 @@ export interface InstallPermissionProblem {
  *    Helm needs for its release record.
  *  - FleetBundle: the UI creates a HelmOp in the Fleet workspace on local
  *    (fleet-local for the local cluster, fleet-default otherwise).
- *  - GitOps: the operator publishes; nothing to check here (Settings access is
- *    gated by canCreateWorkload in AppWizard).
+ *  - GitOps: the operator publishes; nothing more to check here (Settings
+ *    access is gated by canCreateWorkload in AppWizard).
  */
 export async function installPermissionProblems(
+  store: Dispatchable,
+  opts: { strategy: 'Helm' | 'FleetBundle' | 'GitOps'; clusters: string[]; namespace: string },
+): Promise<InstallPermissionProblem[]> {
+  const [ownership, strategy] = await Promise.all([
+    clusterOwnershipProblems(store, opts.clusters),
+    strategyPermissionProblems(store, opts),
+  ]);
+
+  return [...ownership, ...strategy];
+}
+
+async function strategyPermissionProblems(
   store: Dispatchable,
   opts: { strategy: 'Helm' | 'FleetBundle' | 'GitOps'; clusters: string[]; namespace: string },
 ): Promise<InstallPermissionProblem[]> {
