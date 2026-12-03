@@ -47,14 +47,16 @@ aiworkloads, group ai-factory.suse.com.
 {{- end }}
 
 {{/*
-Minimal local-cluster grants the extension's own UI needs, embedded in the
-GlobalRoles only (rbac.personas.embedLocalAccess). Without them a user also
-needs Cluster Member (or higher) on local. Kept in their own partials so they
-can be dropped in one place.
-  - get Cluster "local": the Rancher shell loads the cluster context first.
+Minimal local-cluster grants the extension's own UI still needs, embedded in
+the GlobalRoles only (rbac.personas.embedLocalAccess). Kept in their own
+partials so they can be dropped in one place as each need moves behind the
+operator.
+  - get Cluster "local": the UI runs on Rancher's global route ("_"), so the
+    shell no longer loads the local cluster, but it still calls Rancher's
+    /k8s/clusters/local proxy (access reviews, ClusterRepos, HelmOps, the
+    aif-ui-config ConfigMap), which Rancher gates on this. It does not allow
+    deploying to local: the operator checks update on the Cluster for that.
   - read ClusterRepos: the Apps catalog lists repos and reads their index.
-Same idea as Rancher's own project-member role, which grants get on
-clusters/local without making anyone a Cluster Member.
 */}}
 {{- define "aif-operator.aifLocalAccessRules" -}}
 - apiGroups:

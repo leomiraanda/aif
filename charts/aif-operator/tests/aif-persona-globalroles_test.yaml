@@ -93,7 +93,7 @@ tests:
   # --- Embedded local-cluster access (rbac.personas.embedLocalAccess, default on).
   # Lets an AIF role work on its own, without Cluster Member on local.
 
-  - it: every tier can get the local Cluster object, so the Rancher shell loads the cluster context
+  - it: every tier can get the local Cluster object, for the UI's /k8s/clusters/local proxy calls
     set:
       aggregation.enabled: true
     asserts:

@@ -225,7 +225,7 @@
             "embedLocalAccess": {
               "type": "boolean",
               "default": true,
-              "description": "Embed the minimal local-cluster grants in the AIF GlobalRoles. When false, users also need Cluster Member (or higher) on local."
+              "description": "Embed the local-cluster grants the UI still needs (get on Cluster local, ClusterRepo read, aif-ui-config read, Fleet workspace write for editor/admin) in the AIF GlobalRoles. When false, those features need the grants from another role."
             }
           }
         }
