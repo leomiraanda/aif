@@ -191,12 +191,13 @@ func writeBlueprintWithCRDGuard(bp *aiplatformv1alpha1.Blueprint, write func(obj
 
 // BlueprintHandler serves Blueprint CRUD endpoints.
 type BlueprintHandler struct {
-	client client.Client
+	client  client.Client
+	targets ClusterTargetChecker
 }
 
 // NewBlueprintHandler constructs a BlueprintHandler.
 func NewBlueprintHandler(c client.Client) *BlueprintHandler {
-	return &BlueprintHandler{client: c}
+	return &BlueprintHandler{client: c, targets: NewSARTargetChecker(c)}
 }
 
 // Register wires the handler's routes onto the mux.
@@ -403,6 +404,25 @@ func (h *BlueprintHandler) updateBlueprint(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	// The controller re-renders every workload that uses this Blueprint from
+	// its new spec, so the caller must own every cluster those workloads
+	// target, exactly as if they were deploying them.
+	var workloads aiplatformv1alpha1.AIWorkloadList
+	if err := h.client.List(r.Context(), &workloads); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	var targets [][]string
+	for i := range workloads.Items {
+		src := workloads.Items[i].Spec.Source.Blueprint
+		if src != nil && naming.BlueprintCRName(src.Name, src.Version) == bp.Name {
+			targets = append(targets, workloads.Items[i].Spec.TargetClusters)
+		}
+	}
+	if len(targets) > 0 && !authorizeTargets(w, r, h.targets, targets...) {
 		return
 	}
 

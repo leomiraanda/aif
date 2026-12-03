@@ -68,12 +68,30 @@ func sarClient(seen *[]*authorizationv1.SubjectAccessReview, decide func(*author
 func newTestMux(handlers ...Handler) http.Handler {
 	a := NewAuthorizer(sarClient(nil, func(*authorizationv1.SubjectAccessReview) (bool, error) { return true, nil }), DefaultRules(testNS))
 	for _, h := range handlers {
+		// The handlers' fake clients can't answer SubjectAccessReviews, so the
+		// default target checker is replaced by one that allows every target.
+		// A checker a test set on purpose is kept.
+		switch th := h.(type) {
+		case *AIWorkloadHandler:
+			if _, isDefault := th.targets.(*sarTargetChecker); isDefault {
+				th.targets = allowAllTargets{}
+			}
+		case *BlueprintHandler:
+			if _, isDefault := th.targets.(*sarTargetChecker); isDefault {
+				th.targets = allowAllTargets{}
+			}
+		}
 		h.Register(a)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.ServeHTTP(w, withUser(r, testUser))
 	})
 }
+
+// allowAllTargets is a ClusterTargetChecker that allows every target.
+type allowAllTargets struct{}
+
+func (allowAllTargets) CheckTargets(context.Context, user.Info, []string) error { return nil }
 
 func withUser(r *http.Request, u user.Info) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), userKey, u))

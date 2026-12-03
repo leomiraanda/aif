@@ -253,11 +253,50 @@ type AIWorkloadHandler struct {
 	// apiReader, when set, reads the stored workload an update is checked
 	// against uncached, so a stale cache cannot pass the advanced check.
 	apiReader client.Reader
+	// targets checks that the caller owns every target cluster.
+	targets ClusterTargetChecker
 }
 
 // NewAIWorkloadHandler constructs an AIWorkloadHandler.
 func NewAIWorkloadHandler(c client.Client) *AIWorkloadHandler {
-	return &AIWorkloadHandler{client: c}
+	return &AIWorkloadHandler{client: c, targets: NewSARTargetChecker(c)}
+}
+
+// authorizeTargets checks that the caller may deploy to every given cluster
+// (Cluster Owner, see ClusterTargetChecker) and writes the error response if
+// not. Pass the targets of every state the request touches: for an update,
+// both the stored and the requested targets, so removing a cluster also
+// requires owning it.
+//
+// This guards the operator API only. Direct writes to the AIWorkload CRD
+// (kubectl, GitOps) bypass it until an admission policy enforces the same rule.
+func (h *AIWorkloadHandler) authorizeTargets(w http.ResponseWriter, r *http.Request, clusterIDs ...[]string) bool {
+	return authorizeTargets(w, r, h.targets, clusterIDs...)
+}
+
+// authorizeTargets is the shared form of AIWorkloadHandler.authorizeTargets.
+// Each list is first mapped to the clusters it actually deploys to, so no
+// targets or an empty ID are checked as the local cluster.
+func authorizeTargets(w http.ResponseWriter, r *http.Request, checker ClusterTargetChecker, clusterIDs ...[]string) bool {
+	u, ok := UserFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, &APIError{Code: ErrCodeUnauthorized, Message: "authentication required"})
+		return false
+	}
+	var all []string
+	for _, ids := range clusterIDs {
+		all = append(all, aiplatformv1alpha1.EffectiveTargetClusters(ids)...)
+	}
+	if err := checker.CheckTargets(r.Context(), u, all); err != nil {
+		if stderrors.Is(err, ErrTargetForbidden) {
+			writeError(w, http.StatusForbidden, &APIError{Code: ErrCodeForbidden, Message: err.Error()})
+			return false
+		}
+		log.Printf("api: target cluster check failed: %v", err)
+		writeError(w, http.StatusInternalServerError, &APIError{Code: ErrCodeInternal, Message: "authorization check failed"})
+		return false
+	}
+	return true
 }
 
 // WithAPIReader sets the uncached reader (mgr.GetAPIReader()) for the stored
@@ -342,6 +381,9 @@ func (h *AIWorkloadHandler) createAIWorkload(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !h.requireAdvancedCustomization(w, r, nil, body.Spec, known) {
+		return
+	}
+	if !h.authorizeTargets(w, r, body.Spec.TargetClusters) {
 		return
 	}
 
@@ -482,6 +524,11 @@ func (h *AIWorkloadHandler) updateAIWorkload(w http.ResponseWriter, r *http.Requ
 	if !h.requireAdvancedCustomization(w, r, &existing.Spec, body.Spec, known) {
 		return
 	}
+	// Old and new targets: the update redeploys to clusters it keeps or adds and
+	// undeploys from clusters it removes.
+	if !h.authorizeTargets(w, r, existing.Spec.TargetClusters, body.Spec.TargetClusters) {
+		return
+	}
 
 	wl := &aiplatformv1alpha1.AIWorkload{}
 	wl.APIVersion = "ai-factory.suse.com/v1alpha1"
@@ -553,8 +600,18 @@ func (h *AIWorkloadHandler) deleteAIWorkload(w http.ResponseWriter, r *http.Requ
 	}
 
 	wl := &aiplatformv1alpha1.AIWorkload{}
-	wl.Name = name
-	wl.Namespace = namespace
+	if err := h.client.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, wl); err != nil {
+		if errors.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, fmt.Errorf("deployment %q not found in namespace %q", name, namespace))
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	// Deleting undeploys from every target cluster.
+	if !h.authorizeTargets(w, r, wl.Spec.TargetClusters) {
+		return
+	}
 
 	// A direct downstream Helm release is removed using the caller's existing
 	// Rancher session. Only that caller can confirm external cleanup; the local

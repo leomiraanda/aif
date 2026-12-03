@@ -60,7 +60,11 @@ func advancedMux(t *testing.T, decide func(*authorizationv1.SubjectAccessReview)
 	t.Helper()
 	_, c := newAIWorkloadHandlerWithInterceptor(t, interceptor.Funcs{}, objs...)
 	a := NewAuthorizer(sarClient(nil, decide), DefaultRules(testNS))
-	NewAIWorkloadHandler(c).Register(a)
+	h := NewAIWorkloadHandler(c)
+	// The fake client can't answer the target-cluster check; these tests are
+	// about advanced customization, so allow every target.
+	h.targets = allowAllTargets{}
+	h.Register(a)
 	NewCapabilitiesHandler().Register(a)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.ServeHTTP(w, withUser(r, testUser))
@@ -244,6 +248,7 @@ func TestAIWorkloadWrites_WithoutAuthorizerFailClosed(t *testing.T) {
 	bp := testBlueprint("rag-1-0-0", "rag", "1.0.0", "milvus", "open-webui")
 	_, c := newAIWorkloadHandlerWithClient(t, bp, storedBlueprintWorkload())
 	h := NewAIWorkloadHandler(c)
+	h.targets = allowAllTargets{}
 
 	req := createReq(blueprintSpec(overrideComponentValues()))
 	req.SetPathValue("namespace", "default")
@@ -433,6 +438,7 @@ func TestUpdateAIWorkload_AdvancedCheckReadsUncached(t *testing.T) {
 		_, cached := newAIWorkloadHandlerWithClient(t, bp, storedBlueprintWorkload(storedOverride()))
 		_, fresh := newAIWorkloadHandlerWithClient(t, bp, storedBlueprintWorkload())
 		h := NewAIWorkloadHandler(cached)
+		h.targets = allowAllTargets{}
 		if uncached {
 			h.WithAPIReader(fresh)
 		}

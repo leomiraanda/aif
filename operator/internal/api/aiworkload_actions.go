@@ -52,6 +52,10 @@ func (h *AIWorkloadHandler) setRequestAnnotation(w http.ResponseWriter, r *http.
 	if wl == nil {
 		return nil
 	}
+	// Upgrade, rollback and retry redeploy to every target cluster.
+	if !h.authorizeTargets(w, r, wl.Spec.TargetClusters) {
+		return nil
+	}
 	// Recovery operations (upgrade/rollback/retry) are Blueprint-only: startVersionOp cannot change
 	// an App source and App reconcile never populates deployedSource, so an accepted App-sourced
 	// operation would sit InProgress until timeout. Reject it at the edge instead.

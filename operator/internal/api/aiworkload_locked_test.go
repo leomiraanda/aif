@@ -83,6 +83,7 @@ func TestLockedValues_ChangeRejected(t *testing.T) {
 	scheme := aiworkloadTestScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(bp, wl).WithStatusSubresource(wl).Build()
 	h := NewAIWorkloadHandler(c)
+	h.targets = allowAllTargets{}
 
 	updateBody := aiWorkloadCreateBody{
 		Spec: aiplatformv1alpha1.AIWorkloadSpec{
@@ -114,7 +115,7 @@ func TestLockedValues_ChangeRejected(t *testing.T) {
 	req.SetPathValue("name", "test-wl")
 
 	rec := httptest.NewRecorder()
-	h.updateAIWorkload(rec, req)
+	h.updateAIWorkload(rec, withUser(req, testUser))
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -184,6 +185,7 @@ func TestLockedValues_SameValueAllowed(t *testing.T) {
 	scheme := aiworkloadTestScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(bp, wl).WithStatusSubresource(wl).Build()
 	h := NewAIWorkloadHandler(c)
+	h.targets = allowAllTargets{}
 
 	updateBody := aiWorkloadCreateBody{
 		Spec: wl.Spec,
@@ -196,7 +198,7 @@ func TestLockedValues_SameValueAllowed(t *testing.T) {
 	req.SetPathValue("name", "test-wl")
 
 	rec := httptest.NewRecorder()
-	h.updateAIWorkload(rec, req)
+	h.updateAIWorkload(rec, withUser(req, testUser))
 
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -259,6 +261,7 @@ func TestLockedValues_RemovingOverrideKeepsPin(t *testing.T) {
 	scheme := aiworkloadTestScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(bp, wl).WithStatusSubresource(wl).Build()
 	h := NewAIWorkloadHandler(c)
+	h.targets = allowAllTargets{}
 
 	updateBody := aiWorkloadCreateBody{
 		Spec: aiplatformv1alpha1.AIWorkloadSpec{
@@ -282,7 +285,7 @@ func TestLockedValues_RemovingOverrideKeepsPin(t *testing.T) {
 	req.SetPathValue("name", "test-wl")
 
 	rec := httptest.NewRecorder()
-	h.updateAIWorkload(rec, req)
+	h.updateAIWorkload(rec, withUser(req, testUser))
 
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -327,6 +330,7 @@ func TestLockedValues_NoPinsNoCheck(t *testing.T) {
 	scheme := aiworkloadTestScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(bp, wl).Build()
 	h := NewAIWorkloadHandler(c)
+	h.targets = allowAllTargets{}
 
 	updateBody := aiWorkloadCreateBody{
 		Spec: aiplatformv1alpha1.AIWorkloadSpec{
@@ -358,7 +362,7 @@ func TestLockedValues_NoPinsNoCheck(t *testing.T) {
 	req.SetPathValue("name", "test-wl")
 
 	rec := httptest.NewRecorder()
-	h.updateAIWorkload(rec, req)
+	h.updateAIWorkload(rec, withUser(req, testUser))
 
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -398,6 +402,7 @@ func TestLockedValues_BlueprintNotFound(t *testing.T) {
 	scheme := aiworkloadTestScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(wl).Build()
 	h := NewAIWorkloadHandler(c)
+	h.targets = allowAllTargets{}
 
 	updateBody := aiWorkloadCreateBody{
 		Spec: wl.Spec,
@@ -410,7 +415,7 @@ func TestLockedValues_BlueprintNotFound(t *testing.T) {
 	req.SetPathValue("name", "test-wl")
 
 	rec := httptest.NewRecorder()
-	h.updateAIWorkload(rec, req)
+	h.updateAIWorkload(rec, withUser(req, testUser))
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -450,6 +455,7 @@ func TestLockedValues_BlueprintGetErrorIs500(t *testing.T) {
 			},
 		}).Build()
 	h := NewAIWorkloadHandler(c)
+	h.targets = allowAllTargets{}
 
 	body, _ := json.Marshal(aiWorkloadCreateBody{Spec: wl.Spec})
 	req := httptest.NewRequest("PATCH", "/api/v1/namespaces/default/aiworkloads/test-wl", bytes.NewReader(body))
@@ -458,7 +464,7 @@ func TestLockedValues_BlueprintGetErrorIs500(t *testing.T) {
 	req.SetPathValue("name", "test-wl")
 
 	rec := httptest.NewRecorder()
-	h.updateAIWorkload(rec, req)
+	h.updateAIWorkload(rec, withUser(req, testUser))
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("expected 500, got %d: %s", rec.Code, rec.Body.String())

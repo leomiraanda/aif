@@ -221,10 +221,9 @@ func resourceAttributes(verb, resource, namespace string) *authorizationv1.Resou
 	}
 }
 
-// review creates a SubjectAccessReview of attrs for u. Failures are logged
-// here; callers return a generic error so details do not reach the client.
-func (a *Authorizer) review(ctx context.Context, u user.Info, attrs *authorizationv1.ResourceAttributes) (bool, error) {
-	// UID is deliberately not set: the caller identity carries none.
+// newSubjectAccessReview builds a SubjectAccessReview asking whether u may
+// perform attrs. UID is deliberately not set: the caller identity carries none.
+func newSubjectAccessReview(u user.Info, attrs *authorizationv1.ResourceAttributes) *authorizationv1.SubjectAccessReview {
 	sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 		User:               u.GetName(),
 		Groups:             u.GetGroups(),
@@ -236,6 +235,13 @@ func (a *Authorizer) review(ctx context.Context, u user.Info, attrs *authorizati
 			sar.Spec.Extra[k] = v
 		}
 	}
+	return sar
+}
+
+// review creates a SubjectAccessReview of attrs for u. Failures are logged
+// here; callers return a generic error so details do not reach the client.
+func (a *Authorizer) review(ctx context.Context, u user.Info, attrs *authorizationv1.ResourceAttributes) (bool, error) {
+	sar := newSubjectAccessReview(u, attrs)
 
 	if err := a.client.Create(ctx, sar); err != nil {
 		log.Printf("api: SubjectAccessReview failed for %s %s: %v", attrs.Verb, attrs.Resource, err)
