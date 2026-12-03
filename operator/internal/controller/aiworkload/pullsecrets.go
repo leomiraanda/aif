@@ -20,6 +20,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -73,15 +74,7 @@ func (r *AIWorkloadReconciler) reconcileDeliveredPullSecrets(ctx context.Context
 // list does not, so the local-cluster paths (secret write + SA-merge) are
 // skipped for those workloads.
 func targetsLocalCluster(w *aiplatformv1alpha1.AIWorkload) bool {
-	if len(w.Spec.TargetClusters) == 0 {
-		return true
-	}
-	for _, c := range w.Spec.TargetClusters {
-		if c == "" || c == "local" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(aiplatformv1alpha1.EffectiveTargetClusters(w.Spec.TargetClusters), aiplatformv1alpha1.LocalClusterID)
 }
 
 func (r *AIWorkloadReconciler) reconcilePullSecrets(

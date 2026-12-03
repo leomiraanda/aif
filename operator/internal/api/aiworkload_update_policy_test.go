@@ -26,7 +26,9 @@ func putWorkload(t *testing.T, existing *aiplatformv1alpha1.AIWorkload, spec aip
 	req.SetPathValue("namespace", "default")
 	req.SetPathValue("name", existing.Name)
 	rec := httptest.NewRecorder()
-	NewAIWorkloadHandler(b.Build()).updateAIWorkload(rec, req)
+	h := NewAIWorkloadHandler(b.Build())
+	h.targets = allowAllTargets{}
+	h.updateAIWorkload(rec, withUser(req, testUser))
 	return rec
 }
 

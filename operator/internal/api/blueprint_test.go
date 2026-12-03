@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -476,5 +477,53 @@ func TestBlueprint_RejectsInvalidKustomizeOverlay(t *testing.T) {
 			!strings.Contains(w.Body.String(), "outside overlay dir") {
 			t.Fatalf("%s: want 422 naming the overlay, got %d: %s", req.Method, w.Code, w.Body.String())
 		}
+	}
+}
+
+// Editing a Blueprint redeploys every workload that uses it, so the editor
+// must own every cluster those workloads target.
+func blueprintInUse(t *testing.T, targets *fakeTargets) (http.Handler, client.Client) {
+	t.Helper()
+	bp := &aiplatformv1alpha1.Blueprint{ObjectMeta: metav1.ObjectMeta{Name: "acme-1-0-0"}}
+	user := existingWorkload(aiplatformv1alpha1.AIWorkloadSourceBlueprint, "c-other")
+	user.Spec.Source.Blueprint = &aiplatformv1alpha1.BlueprintSource{Name: "acme", Version: "1.0.0"}
+	unrelated := existingWorkload(aiplatformv1alpha1.AIWorkloadSourceBlueprint, "c-unrelated")
+	unrelated.Name = "w2"
+	unrelated.Spec.Source.Blueprint = &aiplatformv1alpha1.BlueprintSource{Name: "other", Version: "1.0.0"}
+	c := fake.NewClientBuilder().WithScheme(newBlueprintScheme(t)).WithObjects(bp, user, unrelated).Build()
+	h := NewBlueprintHandler(c)
+	h.targets = targets
+	return newTestMux(h), c
+}
+
+const acmeUpdateBody = `{"spec":{"displayName":"Acme","version":"1.0.0","components":[{"chartRepo":"suse-ai","chartName":"evil","chartVersion":"9.9.9"}]}}`
+
+func TestUpdateBlueprint_UsedOnUnownedCluster_Returns403(t *testing.T) {
+	targets := &fakeTargets{denied: map[string]bool{"c-other": true}}
+	h, c := blueprintInUse(t, targets)
+
+	w := doJSON(h, http.MethodPut, "/api/v1/blueprints/acme-1-0-0", json.RawMessage(acmeUpdateBody))
+
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "c-other") {
+		t.Fatalf("expected 403 naming c-other, got %d: %s", w.Code, w.Body.String())
+	}
+	var got aiplatformv1alpha1.Blueprint
+	_ = c.Get(context.Background(), client.ObjectKey{Name: "acme-1-0-0"}, &got)
+	if len(got.Spec.Components) != 0 {
+		t.Fatalf("blueprint must be unchanged, got %+v", got.Spec.Components)
+	}
+}
+
+func TestUpdateBlueprint_ChecksOnlyWorkloadsUsingIt(t *testing.T) {
+	targets := &fakeTargets{denied: map[string]bool{"c-unrelated": true}}
+	h, _ := blueprintInUse(t, targets)
+
+	w := doJSON(h, http.MethodPut, "/api/v1/blueprints/acme-1-0-0", json.RawMessage(acmeUpdateBody))
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(targets.calls) != 1 || !slices.Equal(targets.calls[0], []string{"c-other"}) {
+		t.Fatalf("expected one check of [c-other], got %v", targets.calls)
 	}
 }
