@@ -432,6 +432,7 @@ suseai:
     review:
       readonlyNotice: Configuration preview (read-only)
     permissions:
+      clusterOwner: You can only deploy to clusters you own. You are not Cluster Owner of {cluster}.
       namespace: 'You cannot install into namespace "{namespace}" on {cluster}. You need Project Member (or higher) on the project that namespace belongs to. A new namespace belongs to no project, so pick an existing namespace from one of your projects.'
       fleetWorkspace: You cannot create Fleet HelmOps for {cluster}. Ask an administrator for the AIF Editor role or Fleet workspace access.
       fleetLocal: 'Fleet installs to {cluster} need a Rancher administrator: its Fleet workspace (fleet-local) is admin-only. Use the Helm strategy instead.'

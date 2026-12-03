@@ -17,6 +17,9 @@ import { listCatalogApps } from '../../../services/cluster-service';
 import { hasAifVerb } from '../../../utils/access';
 
 vi.mock('../../../utils/access', () => ({ hasAifVerb: vi.fn().mockReturnValue(true) }));
+import { clusterOwnershipProblems } from '../../../utils/access-review';
+
+vi.mock('../../../utils/access-review', () => ({ clusterOwnershipProblems: vi.fn().mockResolvedValue([]) }));
 
 vi.mock('../../../utils/blueprint-api', async (original) => ({
   ...await original<typeof import('../../../utils/blueprint-api')>(), getBlueprint: vi.fn(),
@@ -38,7 +41,12 @@ vi.mock('../../../services/rancher-apps', async (original) => ({
 vi.mock('../../../services/cluster-service', () => ({ listCatalogApps: vi.fn().mockResolvedValue([]) }));
 
 const translations = yaml.load(readFileSync(path.resolve(__dirname, '../../../l10n/en-us.yaml'), 'utf8'));
-const t = (key: string) => key.split('.').reduce<any>((value, part) => value?.[part], translations);
+// Interpolates {name} placeholders like Rancher's i18n/t does.
+const t = (key: string, args?: Record<string, string>) => {
+  const value = key.split('.').reduce<any>((v, part) => v?.[part], translations);
+
+  return typeof value === 'string' && args ? value.replace(/\{(\w+)\}/g, (m, name) => args[name] ?? m) : value;
+};
 const RANDOM_NAMESPACE = /^my-blueprint-[a-z0-9]{7}$/;
 const mounted: ReturnType<typeof mount>[] = [];
 
@@ -326,6 +334,39 @@ describe('Blueprint install permission gating', () => {
 
     const wrapper = await setup('manage');
 
+    expect((wrapper.vm as any).canSubmit).toBe(true);
+  });
+});
+
+describe('Blueprint install: cluster ownership pre-check', () => {
+  async function review() {
+    vi.mocked(getBlueprint).mockResolvedValue({ spec: { displayName: 'My Blueprint', components: [] } } as any);
+    const wrapper = await setup();
+    (wrapper.vm as any).currentStep = 3;
+    await flushPromises();
+    return wrapper;
+  }
+
+  it('shows the clusters the user does not own and blocks Install', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(true);
+    vi.mocked(clusterOwnershipProblems).mockResolvedValue([{ clusterId: 'c-x', reason: 'cluster-owner' }]);
+
+    const wrapper = await review();
+    const banner = wrapper.find('[data-testid="install-permission-problems"]');
+
+    expect(banner.exists()).toBe(true);
+    expect(banner.text()).toContain('c-x');
+    expect(banner.find('li').exists()).toBe(false);
+    expect((wrapper.vm as any).canSubmit).toBe(false);
+  });
+
+  it('shows nothing and allows Install when the user owns every target', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(true);
+    vi.mocked(clusterOwnershipProblems).mockResolvedValue([]);
+
+    const wrapper = await review();
+
+    expect(wrapper.find('[data-testid="install-permission-problems"]').exists()).toBe(false);
     expect((wrapper.vm as any).canSubmit).toBe(true);
   });
 });

@@ -207,6 +207,10 @@ const installBlocked = computed(() => checkingInstallPermissions.value || instal
 const installProblemMessages = computed(() => installProblems.value.map(({ clusterId, reason }) => {
   const args = { cluster: clusterDisplayName(clusterId), namespace: form.value.namespace };
 
+  if (reason === 'cluster-owner') {
+    return t('suseai.wizard.permissions.clusterOwner',
+      'You can only deploy to clusters you own. You are not Cluster Owner of {cluster}.', args);
+  }
   if (reason === 'fleet-local') {
     return t('suseai.wizard.permissions.fleetLocal',
       'Fleet installs to {cluster} need a Rancher administrator: its Fleet workspace (fleet-local) is admin-only. Use the Helm strategy instead.', args);
@@ -1786,28 +1790,28 @@ function previousStep() {
           />
 
           <!-- Step: Review -->
-          <ReviewStep
-            v-else-if="currentStep === 3"
-            :mode="props.mode"
-            :release="form.release"
-            :namespace="form.namespace"
-            :chart-repo="form.chartRepo"
-            :chart-name="form.chartName"
-            :chart-version="form.chartVersion"
-            :clusters="form.clusters"
-            :cluster-names="clusterNames"
-            :values="form.values"
-          />
-          <Banner
-            v-if="currentStep === 3 && installProblems.length"
-            data-testid="install-permission-problems"
-            color="warning"
-            class="mt-20"
-          >
-            <ul class="m-0">
-              <li v-for="msg in installProblemMessages" :key="msg">{{ msg }}</li>
-            </ul>
-          </Banner>
+          <template v-else-if="currentStep === 3">
+            <!-- Above the summary, so a blocked install is visible without scrolling. -->
+            <Banner
+              v-if="installProblems.length"
+              data-testid="install-permission-problems"
+              color="warning"
+              class="mb-20"
+            >
+              <div v-for="msg in installProblemMessages" :key="msg">{{ msg }}</div>
+            </Banner>
+            <ReviewStep
+              :mode="props.mode"
+              :release="form.release"
+              :namespace="form.namespace"
+              :chart-repo="form.chartRepo"
+              :chart-name="form.chartName"
+              :chart-version="form.chartVersion"
+              :clusters="form.clusters"
+              :cluster-names="clusterNames"
+              :values="form.values"
+            />
+          </template>
         </div>
       </div>
 

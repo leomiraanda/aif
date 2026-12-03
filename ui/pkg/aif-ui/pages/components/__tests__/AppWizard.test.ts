@@ -16,6 +16,7 @@ import { createFleetBundle } from '../../../services/fleet-bundle';
 import { publishToFleetGit } from '../../../services/git-publish';
 import { hasAifVerb } from '../../../utils/access';
 import { installPermissionProblems } from '../../../utils/access-review';
+import { persistLoad } from '../../../services/ui-persist';
 
 vi.mock('../../../utils/access', () => ({ hasAifVerb: vi.fn().mockReturnValue(true) }));
 vi.mock('../../../utils/access-review', () => ({ installPermissionProblems: vi.fn().mockResolvedValue([]) }));
@@ -48,7 +49,7 @@ vi.mock('../../../services/app-collection', async (original) => ({
   isManagedRepoName: vi.fn().mockResolvedValue(false),
 }));
 vi.mock('../../../services/ui-persist', () => ({
-  persistLoad: (_key: string, fallback: unknown) => fallback, persistSave: vi.fn(), persistClear: vi.fn(),
+  persistLoad: vi.fn((_key: string, fallback: unknown) => fallback), persistSave: vi.fn(), persistClear: vi.fn(),
 }));
 vi.mock('../../../utils/operator-api', () => ({
   listAIWorkloads:        vi.fn().mockResolvedValue({ items: [] }),
@@ -487,5 +488,52 @@ describe('Review step: install permission pre-check', () => {
 
     expect(wrapper.find('[data-testid="install-permission-problems"]').exists()).toBe(false);
     expect(vm.installBlocked).toBe(false);
+  });
+});
+
+describe('Review step: cluster ownership', () => {
+  it('explains that only Cluster Owners can deploy to a cluster', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(true);
+    vi.mocked(installPermissionProblems).mockResolvedValueOnce([{ clusterId: 'c-x', reason: 'cluster-owner' }]);
+
+    const wrapper = await setup('install');
+    (wrapper.vm as any).currentStep = 3;
+    await flushPromises();
+
+    const banner = wrapper.find('[data-testid="install-permission-problems"]').text();
+    expect(banner).toContain('c-x');
+    expect(banner).toContain('Cluster Owner');
+  });
+
+  it('shows the problems as plain lines above the review summary, not as a bulleted list', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(true);
+    vi.mocked(installPermissionProblems).mockResolvedValueOnce([{ clusterId: 'c-x', reason: 'cluster-owner' }]);
+
+    const wrapper = await setup('install');
+    (wrapper.vm as any).currentStep = 3;
+    await flushPromises();
+
+    const banner = wrapper.find('[data-testid="install-permission-problems"]');
+    expect(banner.find('li').exists()).toBe(false);
+    const summary = wrapper.find('review-step-stub');
+    expect(summary.exists()).toBe(true);
+    expect(banner.element.compareDocumentPosition(summary.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('runs the check when the wizard is restored straight onto the Review step', async () => {
+    vi.mocked(hasAifVerb).mockReturnValue(true);
+    vi.mocked(installPermissionProblems).mockResolvedValueOnce([{ clusterId: 'c-x', reason: 'cluster-owner' }]);
+    vi.mocked(persistLoad).mockImplementation(((key: string, fallback: unknown) =>
+      key === 'install.coredns' ? { step: 3, form: { clusters: ['c-x'] } } : fallback) as typeof persistLoad);
+
+    try {
+      const wrapper = await setup('install');
+
+      expect((wrapper.vm as any).currentStep).toBe(3);
+      expect(wrapper.find('[data-testid="install-permission-problems"]').exists()).toBe(true);
+      expect((wrapper.vm as any).installBlocked).toBe(true);
+    } finally {
+      vi.mocked(persistLoad).mockImplementation(((_key: string, fallback: unknown) => fallback) as typeof persistLoad);
+    }
   });
 });

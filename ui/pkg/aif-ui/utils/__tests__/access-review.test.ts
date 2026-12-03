@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { canI, installPermissionProblems } from '../access-review';
+import { canI, clusterOwnershipProblems, installPermissionProblems } from '../access-review';
+
+// Ownership reviews ask about Rancher Cluster objects.
+const isOwnership = (attrs: any) => attrs.resource === 'clusters';
 
 // Store whose SSAR answers come from `allow(url, attrs)`.
 function storeAllowing(allow: (url: string, attrs: any) => boolean) {
@@ -45,7 +48,7 @@ describe('canI', () => {
 
 describe('installPermissionProblems', () => {
   it('Helm: reports each target cluster where the user cannot create resources in the namespace', async () => {
-    const store = storeAllowing((url) => url.includes('/c-ok/'));
+    const store = storeAllowing((url, attrs) => isOwnership(attrs) || url.includes('/c-ok/'));
 
     const problems = await installPermissionProblems(store, {
       strategy: 'Helm', clusters: ['c-ok', 'c-denied'], namespace: 'team-a',
@@ -64,7 +67,7 @@ describe('installPermissionProblems', () => {
   });
 
   it('FleetBundle: checks HelmOp create in fleet-default on local for downstream targets', async () => {
-    const store = storeAllowing(() => false);
+    const store = storeAllowing((_url, attrs) => isOwnership(attrs));
 
     const problems = await installPermissionProblems(store, {
       strategy: 'FleetBundle', clusters: ['c-1'], namespace: 'team-a',
@@ -80,7 +83,7 @@ describe('installPermissionProblems', () => {
   });
 
   it('FleetBundle: targeting local checks fleet-local and reports it as admin-only', async () => {
-    const store = storeAllowing(() => false);
+    const store = storeAllowing((_url, attrs) => isOwnership(attrs));
 
     const problems = await installPermissionProblems(store, {
       strategy: 'FleetBundle', clusters: ['local'], namespace: 'team-a',
@@ -89,12 +92,44 @@ describe('installPermissionProblems', () => {
     expect(problems).toEqual([expect.objectContaining({ clusterId: 'local', reason: 'fleet-local' })]);
   });
 
-  it('GitOps: no client-side checks (the operator publishes; settings access is gated elsewhere)', async () => {
+  it('GitOps: only the ownership check runs (the operator publishes)', async () => {
     const store = storeAllowing(() => false);
 
     await expect(installPermissionProblems(store, {
       strategy: 'GitOps', clusters: ['c-1'], namespace: 'team-a',
-    })).resolves.toEqual([]);
-    expect(store.dispatch).not.toHaveBeenCalled();
+    })).resolves.toEqual([{ clusterId: 'c-1', reason: 'cluster-owner' }]);
+  });
+
+  it('every strategy reports clusters the user does not own first', async () => {
+    const store = storeAllowing((_url, attrs) => !isOwnership(attrs) || attrs.name !== 'c-x');
+
+    const problems = await installPermissionProblems(store, {
+      strategy: 'Helm', clusters: ['c-x', 'c-ok'], namespace: 'team-a',
+    });
+
+    expect(problems[0]).toEqual({ clusterId: 'c-x', reason: 'cluster-owner' });
+  });
+});
+
+describe('clusterOwnershipProblems', () => {
+  it('asks local whether the user may update each Rancher Cluster object', async () => {
+    const store = storeAllowing(() => true);
+
+    await expect(clusterOwnershipProblems(store, ['c-1'])).resolves.toEqual([]);
+    expect(store.dispatch).toHaveBeenCalledWith('rancher/request', expect.objectContaining({
+      url:  '/k8s/clusters/local/apis/authorization.k8s.io/v1/selfsubjectaccessreviews',
+      data: expect.objectContaining({
+        spec: { resourceAttributes: { verb: 'update', group: 'management.cattle.io', resource: 'clusters', name: 'c-1' } },
+      }),
+    }));
+  });
+
+  it('reports clusters the user does not own, each once', async () => {
+    const store = storeAllowing((_url, attrs) => attrs.name !== 'c-x');
+
+    await expect(clusterOwnershipProblems(store, ['c-x', 'c-ok', 'c-x'])).resolves.toEqual([
+      { clusterId: 'c-x', reason: 'cluster-owner' },
+    ]);
+    expect(store.dispatch).toHaveBeenCalledTimes(2);
   });
 });

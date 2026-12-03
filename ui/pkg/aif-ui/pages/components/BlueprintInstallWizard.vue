@@ -19,6 +19,7 @@ import {
 } from '../../utils/blueprint-preflight';
 import { listCatalogApps } from '../../services/cluster-service';
 import { hasAifVerb } from '../../utils/access';
+import { clusterOwnershipProblems, type InstallPermissionProblem } from '../../utils/access-review';
 import { crNameForCluster, defaultInstallNamespace } from '../../utils/workload-name';
 import { useFleetGitConfigured } from '../../composables/useFleetGitConfigured';
 import { useClusterDisplayNames } from '../../composables/useClusterDisplayNames';
@@ -39,10 +40,11 @@ const router  = vm.$router;
 const route   = vm.$route;
 
 // Installing creates an AIWorkload; managing an existing deployment updates it.
-// The operator delivers the Blueprint server-side, so no other grant is needed.
+// The operator delivers the Blueprint server-side and only to clusters the user
+// owns (see ownershipProblems below).
 const canSubmit = computed(() => (props.mode === 'manage'
   ? hasAifVerb(store, 'aiworkloads', 'PUT', 'resource')
-  : hasAifVerb(store, 'aiworkloads', 'POST')));
+  : hasAifVerb(store, 'aiworkloads', 'POST')) && !ownershipBlocked.value);
 
 const t = useT();
 // Steps unmount on navigation; overlay drafts outlive them here.
@@ -58,6 +60,29 @@ const currentStep = ref(0);
 const workloadName = ref('');
 const namespace    = ref('');
 const clusters     = ref<string[]>([]);
+
+// Clusters the user may not deploy to (the operator rejects them with a 403),
+// checked on the Review step so it's a clear message rather than a failure.
+const ownershipProblems = ref<InstallPermissionProblem[]>([]);
+const checkingOwnership = ref(false);
+let ownershipCheckRun = 0;
+
+watch(
+  () => [currentStep.value, clusters.value.join(',')],
+  async() => {
+    if (currentStep.value !== 3) return;
+    const run = ++ownershipCheckRun;
+
+    checkingOwnership.value = true;
+    const problems = await clusterOwnershipProblems(store, clusters.value);
+
+    if (run !== ownershipCheckRun) return;
+    ownershipProblems.value = problems;
+    checkingOwnership.value = false;
+  },
+);
+
+const ownershipBlocked = computed(() => checkingOwnership.value || ownershipProblems.value.length > 0);
 const deployType   = ref<AIWorkloadDeployStrategy>('FleetBundle');
 const initialComponentValues = ref<ComponentValueOverride[]>([]);
 const componentValues = ref<ComponentValueOverride[]>([]);
@@ -407,6 +432,16 @@ function onProgressCancel() { showProgressModal.value = false; }
               <router-link :to="{ name: `c-cluster-${ PRODUCT }-settings`, params: { cluster } }">
                 Settings
               </router-link>, then return to install.
+            </Banner>
+            <Banner
+              v-if="ownershipProblems.length"
+              data-testid="install-permission-problems"
+              color="warning"
+              class="mb-20"
+            >
+              <div v-for="p in ownershipProblems" :key="p.clusterId">
+                {{ t('suseai.wizard.permissions.clusterOwner', 'You can only deploy to clusters you own. You are not Cluster Owner of {cluster}.', { cluster: clusterDisplayName(p.clusterId) }) }}
+              </div>
             </Banner>
             <BlueprintInstallReviewStep
               :workload-name="workloadName"
