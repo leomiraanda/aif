@@ -370,7 +370,7 @@ export default defineComponent({
     const $router = (vm as any)?.proxy?.$router;
     const store = (vm as any)?.proxy?.$store;
     const route = (vm as any)?.proxy?.$route;
-    const currentClusterId = (route?.params?.cluster as string) || 'local';
+    const currentClusterId = (route?.params?.cluster as string) || '_';
 
     // Installing creates an AIWorkload; read-only users (aif-viewer) can browse
     // the catalog and app details but not start an install.

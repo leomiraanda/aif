@@ -411,7 +411,7 @@ export default class ChartResource extends SuseaiResource {
       name: 'c-cluster-suseai-install',
       params: { 
         product: 'suseai',
-        cluster: this.$route?.params?.cluster || 'local'
+        cluster: this.$route?.params?.cluster || '_'
       },
       query: { 
         chart: this.chartName,
@@ -429,7 +429,7 @@ export default class ChartResource extends SuseaiResource {
       name: 'c-cluster-suseai-chart-detail',
       params: {
         product: 'suseai',
-        cluster: this.$route?.params?.cluster || 'local',
+        cluster: this.$route?.params?.cluster || '_',
         chart: this.id
       }
     });
@@ -443,7 +443,7 @@ export default class ChartResource extends SuseaiResource {
       name: 'c-cluster-suseai-chart-versions',
       params: {
         product: 'suseai',
-        cluster: this.$route?.params?.cluster || 'local',
+        cluster: this.$route?.params?.cluster || '_',
         chart: this.id
       }
     });

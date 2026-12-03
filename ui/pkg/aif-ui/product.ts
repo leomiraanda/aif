@@ -2,12 +2,11 @@ import type { IPlugin } from '@shell/core/types';
 import suseaiStore from './store/suseai-common';
 import {
   PRODUCT,
-  MANAGEMENT_CLUSTER,
+  PRODUCT_HOME_ROUTE,
   SUSEAI_PRODUCT,
   VIRTUAL_TYPES,
   BASIC_TYPES,
   NAV_WEIGHTS,
-  PAGE_TYPES
 } from './config/suseai';
 import type { RancherStore } from './types/rancher-types';
 import { checkOperatorConnection, setOperatorStore } from './utils/operator-config';
@@ -43,13 +42,7 @@ export function init($plugin: IPlugin, store: RancherStore) {
     // icon, since they have no reason to hold CRTB-create rights).
     // Navigation is further restricted by the nav guard below.
     ifHaveGroup: AIFACTORY_API_GROUP,
-    to: {
-      name: `c-cluster-${PRODUCT}-${PAGE_TYPES.OVERVIEW}`,
-      // `product` is a literal path segment, not a route param; passing it here
-      // only earns a "Discarded invalid param(s)" warning from vue-router.
-      params: { cluster: MANAGEMENT_CLUSTER },
-      meta: { product: PRODUCT, cluster: MANAGEMENT_CLUSTER }
-    }
+    to:          PRODUCT_HOME_ROUTE,
     // ifHaveType and ifHaveGroup are valid at runtime but absent from the
     // published @rancher/shell DSL TypeScript types.
   } as Record<string, unknown>);

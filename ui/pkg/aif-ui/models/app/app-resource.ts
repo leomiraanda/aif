@@ -524,7 +524,7 @@ export default class AppResource extends SuseaiResource {
    * Navigate to install page
    */
   async goToInstall(clusterId?: string): Promise<void> {
-    const cluster = clusterId || this.$currentRoute?.params?.cluster || 'local';
+    const cluster = clusterId || this.$currentRoute?.params?.cluster || '_';
 
     await this.$push({
       name: 'c-cluster-suseai-install',
@@ -541,7 +541,7 @@ export default class AppResource extends SuseaiResource {
    * Navigate to manage page
    */
   async goToManage(clusterId?: string): Promise<void> {
-    const cluster = clusterId || this.installationClusters[0] || this.$currentRoute?.params?.cluster || 'local';
+    const cluster = clusterId || this.installationClusters[0] || this.$currentRoute?.params?.cluster || '_';
 
     await this.$push({
       name: 'c-cluster-suseai-manage',
