@@ -66,7 +66,7 @@ deliverable, not an opt-in helper (see values.yaml's rbac.personas comment).
 {{/*
 Whether the AIF GlobalRoles also carry the minimal local-cluster grants the
 extension needs (see aif-operator.aifLocalAccessRules), as "true" or "false".
-When false, users additionally need Cluster Member (or higher) on local.
+When false, those features need the grants from another role.
 nil-safe for helm upgrade --reuse-values, like personasEnabled.
 */}}
 {{- define "aif-operator.personasEmbedLocalAccess" -}}

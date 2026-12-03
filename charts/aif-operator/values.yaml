@@ -165,12 +165,12 @@ rbac:
     # first-class RBAC deliverable, not an opt-in convenience — it ships
     # enabled by default.
     enable: true
-    # Also embed in the GlobalRoles the minimal local-cluster grants the UI
-    # needs: get on Cluster "local", read on ClusterRepos, read on the
+    # Also embed in the GlobalRoles the local-cluster grants the UI still
+    # needs: get on Cluster "local" (for Rancher's /k8s/clusters/local proxy;
+    # it does not allow deploying to local), read on ClusterRepos, read on the
     # aif-ui-config ConfigMap, and (editor/admin) HelmOp/Secret write in Fleet
-    # workspaces other than fleet-local. With this on, one AIF role is enough
-    # to open and use the extension. With it off, users also need Cluster
-    # Member (or higher) on local.
+    # workspaces other than fleet-local. With this off, users need those grants
+    # from another role.
     embedLocalAccess: true
 
 metrics:
