@@ -431,7 +431,7 @@ export default class RepositoryResource extends SuseaiResource {
       name: 'c-cluster-suseai-apps',
       params: { 
         product: 'suseai', 
-        cluster: this.$currentRoute?.params?.cluster || 'local'
+        cluster: this.$currentRoute?.params?.cluster || '_'
       },
       query: { repository: this.repoName }
     });
@@ -445,7 +445,7 @@ export default class RepositoryResource extends SuseaiResource {
       name: 'c-cluster-suseai-repository-edit',
       params: { 
         product: 'suseai', 
-        cluster: this.$currentRoute?.params?.cluster || 'local',
+        cluster: this.$currentRoute?.params?.cluster || '_',
         id: this.repoName
       }
     });

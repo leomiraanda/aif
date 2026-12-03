@@ -70,6 +70,16 @@ export interface VirtualTypeConfig {
   route: NavItem['route'];
 }
 
+// Where the product's nav entry leads. On Rancher's global route ("_"), like
+// Fleet: the shell loads no cluster, so users need no permission on local.
+// `product` is a literal path segment, not a route param (passing it only
+// earns a "Discarded invalid param(s)" warning from vue-router).
+export const PRODUCT_HOME_ROUTE = {
+  name:   `c-cluster-${ PRODUCT }-${ PAGE_TYPES.OVERVIEW }`,
+  params: { cluster: BLANK_CLUSTER },
+  meta:   { product: PRODUCT, cluster: BLANK_CLUSTER },
+};
+
 export const VIRTUAL_TYPES: VirtualTypeConfig[] = [
   {
     name:  PAGE_TYPES.OVERVIEW,
@@ -112,8 +122,8 @@ export const VIRTUAL_TYPES: VirtualTypeConfig[] = [
     label: 'Settings',
     route: {
       name:   `c-cluster-${ PRODUCT }-${ PAGE_TYPES.SETTINGS }`,
-      params: { product: PRODUCT, cluster: MANAGEMENT_CLUSTER },
-      meta:   { product: PRODUCT, cluster: MANAGEMENT_CLUSTER }
+      params: { product: PRODUCT, cluster: BLANK_CLUSTER },
+      meta:   { product: PRODUCT }
     }
   },
   {

@@ -277,7 +277,7 @@ export default defineComponent({
     const $router = (vm as any)?.proxy?.$router;
     const $route = (vm as any)?.proxy?.$route;
     const store = (vm as any)?.proxy?.$store;
-    const currentClusterId = ($route?.params?.cluster as string) || 'local';
+    const currentClusterId = ($route?.params?.cluster as string) || '_';
 
     // State
     const loading = ref(true);

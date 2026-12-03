@@ -9,7 +9,7 @@ export default {
   computed: {
     unavailable() { return this.repositories.filter(repo => !repo.ready); },
     settingsLink() {
-      return { name: 'c-cluster-suseai-settings', params: { cluster: this.$route?.params?.cluster || 'local' } };
+      return { name: 'c-cluster-suseai-settings', params: { cluster: this.$route?.params?.cluster || '_' } };
     },
   },
 };
