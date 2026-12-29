@@ -195,7 +195,7 @@ func (r *AIWorkloadReconciler) event(w *aiplatformv1alpha1.AIWorkload, eventtype
 // +kubebuilder:rbac:groups=fleet.cattle.io,resources=clusters,verbs=get
 // +kubebuilder:rbac:groups=ai-factory.suse.com,resources=blueprints,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=catalog.cattle.io,resources=clusterrepos,verbs=get;list;watch
-// +kubebuilder:rbac:groups=fleet.cattle.io,resources=helmops,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=fleet.cattle.io,resources=helmops,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=fleet.cattle.io,resources=bundles,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;delete
@@ -346,9 +346,20 @@ func (r *AIWorkloadReconciler) reconcileStatus(ctx context.Context, w *aiplatfor
 	// strategy-specific status path. The injector only populates
 	// Status.PullSecretDeliveries (per-namespace bucket);
 	// reconcilePullSecretDeliveries drives the actual local-write +
-	// downstream Fleet Bundle + SA-merge Job.
+	// downstream Fleet Bundle + SA-merge Job. Then, for the FleetBundle
+	// strategy, create or update the App's HelmOp, so the status read below
+	// sees it.
 	if w.Spec.Source.SourceType == aiplatformv1alpha1.AIWorkloadSourceApp {
 		if err := r.reconcileAppPullSecrets(ctx, w); err != nil {
+			return ctrl.Result{}, false, err
+		}
+		err := r.ensureAppHelmOp(ctx, w)
+		// Surface the outcome on Ready: otherwise a refused takeover or a
+		// missing repo would only reach the operator log.
+		if isAppFleetBundle(w) {
+			r.recordAppHelmOpResult(w, err)
+		}
+		if err != nil {
 			return ctrl.Result{}, false, err
 		}
 	}
@@ -522,10 +533,11 @@ func (r *AIWorkloadReconciler) setUninstallCondition(ctx context.Context, w *aip
 
 // reconcileFleetStatus handles the FleetBundle strategy reconcile loop.
 func (r *AIWorkloadReconciler) reconcileFleetStatus(ctx context.Context, w *aiplatformv1alpha1.AIWorkload) error {
-	if len(w.Spec.FleetBundleNames) == 0 {
+	names := fleetBundleNames(w)
+	if len(names) == 0 {
 		return nil
 	}
-	ho, err := r.getHelmOp(ctx, w.Spec.FleetBundleNames[0])
+	ho, err := r.getHelmOp(ctx, names[0])
 	if err != nil {
 		return err
 	}
@@ -537,9 +549,6 @@ func (r *AIWorkloadReconciler) reconcileFleetStatus(ctx context.Context, w *aipl
 	return r.mirrorFleetStatus(ctx, w)
 }
 
-// deleteHelmOp deletes the HelmOp from whichever fleet workspace namespace it lives in.
-// It attempts every namespace and joins any non-NotFound errors, so a failure in one
-// namespace does not skip cleanup in the others.
 // deleteHelmOpIn deletes a single HelmOp identified by (namespace, name). Use this for stale-item
 // cleanup, where deleting the same name from the OTHER fleet namespace would tear down a still-
 // desired deployment (a mixed workload shares one bundle name across fleet-local/fleet-default).
@@ -554,21 +563,6 @@ func (r *AIWorkloadReconciler) deleteHelmOpIn(ctx context.Context, ns, name stri
 	return nil
 }
 
-func (r *AIWorkloadReconciler) deleteHelmOp(ctx context.Context, name string) error {
-	var errs []error
-	for _, ns := range fleetNamespaces {
-		if err := r.deleteHelmOpIn(ctx, ns, name); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return stderrors.Join(errs...)
-}
-
-// deleteBundle deletes the Fleet Bundle the HelmOp generated (it shares the HelmOp's
-// name). Fleet links this Bundle to its HelmOp only by a label — there is no
-// ownerReference — so deleting the HelmOp does not garbage-collect it, and Fleet's
-// own cleanup is racy. We delete the Bundle directly so teardown is deterministic;
-// the Bundle's finalizer then prunes the BundleDeployment and deployed resources.
 // deleteBundleIn deletes a single Fleet Bundle identified by (namespace, name). See deleteHelmOpIn
 // for why stale-item cleanup must be namespace-scoped rather than deleting from both namespaces.
 func (r *AIWorkloadReconciler) deleteBundleIn(ctx context.Context, ns, name string) error {
@@ -582,14 +576,90 @@ func (r *AIWorkloadReconciler) deleteBundleIn(ctx context.Context, ns, name stri
 	return nil
 }
 
-func (r *AIWorkloadReconciler) deleteBundle(ctx context.Context, name string) error {
-	var errs []error
+// deleteWorkloadFleetObjects deletes w's HelmOps named name in every Fleet
+// workspace, then the Bundles Fleet generated from them (same name). Only
+// objects that are w's are deleted (ownsOrMayAdoptHelmOp): labelled with w's
+// UID, or, for an App FleetBundle workload deleted before its first reconcile
+// after the upgrade, the browser's unlabelled HelmOp that provably belongs to
+// it. spec.fleetBundleNames is user input; deleting by name alone would let a
+// workload uninstall any release. Objects that are not w's are left in place
+// with a log line and a Warning event.
+//
+// A Blueprint workload's unlabelled objects are still deleted, as before:
+// backfillOwnerLabels labels them on every reconcile, so an unlabelled one is
+// a pre-label object of a workload deleted before that ran.
+//
+// The HelmOp is deleted first so Fleet does not re-create the Bundle, then the
+// Bundle directly (Fleet links them by label only, no ownerReference, so its
+// own cleanup is unreliable). An unlabelled Bundle is deleted when the HelmOp
+// of its workspace was deleted here or when it passes the same check. A Bundle
+// is only deleted once every HelmOp delete succeeded, so a still-live HelmOp
+// cannot re-generate it.
+func (r *AIWorkloadReconciler) deleteWorkloadFleetObjects(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, name string) error {
+	var (
+		want     helmChartSource
+		wantErr  error
+		resolved bool
+	)
+	mayDelete := func(obj *unstructured.Unstructured) (bool, string) {
+		owner := obj.GetLabels()[workloadUIDLabel]
+		if owner == "" && !isAppFleetBundle(w) {
+			return true, ""
+		}
+		if owner == "" && !resolved {
+			want, wantErr = r.appChartSource(ctx, w)
+			resolved = true
+		}
+		if owner == "" && wantErr != nil {
+			return false, fmt.Sprintf("it has no owner label and the workload's chart source cannot be resolved to check it (%v)", wantErr)
+		}
+		return ownsOrMayAdoptHelmOp(w, obj, want)
+	}
+	skip := func(obj *unstructured.Unstructured, why string) {
+		msg := fmt.Sprintf("Not deleting %s %s/%s with the workload: %s.", obj.GetKind(), obj.GetNamespace(), obj.GetName(), why)
+		log.FromContext(ctx).Info(msg)
+		r.event(w, corev1.EventTypeWarning, reasonHelmOpOwnershipConflict, "%s", msg)
+	}
+
+	deletedHelmOp := map[string]bool{}
 	for _, ns := range fleetNamespaces {
+		ho, err := r.getFleetObject(ctx, helmOpGVK, ns, name)
+		if meta.IsNoMatchError(err) || (err == nil && ho == nil) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("get HelmOp %s/%s: %w", ns, name, err)
+		}
+		if ok, why := mayDelete(ho); !ok {
+			skip(ho, why)
+			continue
+		}
+		if err := r.deleteHelmOpIn(ctx, ns, name); err != nil {
+			return err
+		}
+		deletedHelmOp[ns] = true
+	}
+	for _, ns := range fleetNamespaces {
+		b, err := r.getFleetObject(ctx, bundleGVK, ns, name)
+		if meta.IsNoMatchError(err) || (err == nil && b == nil) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("get Bundle %s/%s: %w", ns, name, err)
+		}
+		ok, why := mayDelete(b)
+		if !ok && b.GetLabels()[workloadUIDLabel] == "" && deletedHelmOp[ns] {
+			ok = true
+		}
+		if !ok {
+			skip(b, why)
+			continue
+		}
 		if err := r.deleteBundleIn(ctx, ns, name); err != nil {
-			errs = append(errs, err)
+			return err
 		}
 	}
-	return stderrors.Join(errs...)
+	return nil
 }
 
 func (r *AIWorkloadReconciler) mirrorFleetStatus(ctx context.Context, w *aiplatformv1alpha1.AIWorkload) error {
@@ -599,7 +669,7 @@ func (r *AIWorkloadReconciler) mirrorFleetStatus(ctx context.Context, w *aiplatf
 	})
 	// App-sourced workloads always have exactly one bundle; Blueprint workloads use buildComponentMatrix + aggregateClusterStatuses.
 	if err := r.List(ctx, bdList, client.MatchingLabels{
-		"fleet.cattle.io/bundle-name": w.Spec.FleetBundleNames[0],
+		"fleet.cattle.io/bundle-name": fleetBundleNames(w)[0],
 	}); err != nil {
 		return err
 	}
@@ -652,23 +722,12 @@ func (r *AIWorkloadReconciler) handleDeletion(ctx context.Context, w *aiplatform
 		if res, stop, err := r.releaseBeforeDelete(ctx, w); stop {
 			return res, err
 		}
-		for _, name := range w.Spec.FleetBundleNames {
-			// Delete the HelmOp first so Fleet does not re-create the Bundle,
-			// then delete the Bundle directly (Fleet links them by label only —
-			// no ownerReference — so Fleet's own cleanup is unreliable).
-			//
-			// Keep the finalizer and retry (return the error) if either delete
+		for _, name := range fleetBundleNames(w) {
+			// Keep the finalizer and retry (return the error) if a delete
 			// fails: removing it now would leave the Bundle and its deployed
-			// resources orphaned forever, which is the exact failure this fix
-			// targets. Only delete the Bundle once the HelmOp delete has
-			// succeeded — otherwise a still-live HelmOp could be reconciled and
-			// re-generate the Bundle.
-			if err := r.deleteHelmOp(ctx, name); err != nil {
-				l.Error(err, "HelmOp delete failed — keeping finalizer, will retry", "name", name)
-				return ctrl.Result{}, err
-			}
-			if err := r.deleteBundle(ctx, name); err != nil {
-				l.Error(err, "Fleet Bundle delete failed — keeping finalizer, will retry", "name", name)
+			// resources orphaned forever. See deleteWorkloadFleetObjects.
+			if err := r.deleteWorkloadFleetObjects(ctx, w, name); err != nil {
+				l.Error(err, "Fleet HelmOp/Bundle delete failed — keeping finalizer, will retry", "name", name)
 				return ctrl.Result{}, err
 			}
 		}
@@ -804,8 +863,9 @@ func (r *AIWorkloadReconciler) workloadsWithFleetBundle(ctx context.Context, bun
 		return nil
 	}
 	var reqs []reconcile.Request
-	for _, w := range list.Items {
-		for _, name := range w.Spec.FleetBundleNames {
+	for i := range list.Items {
+		w := &list.Items[i]
+		for _, name := range fleetBundleNames(w) {
 			if name == bundleName {
 				reqs = append(reqs, reconcile.Request{
 					NamespacedName: types.NamespacedName{Name: w.Name, Namespace: w.Namespace},

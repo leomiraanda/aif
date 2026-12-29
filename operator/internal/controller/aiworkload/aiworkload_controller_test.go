@@ -275,23 +275,6 @@ var _ = Describe("AIWorkload Controller", func() {
 		It("deletes the companion Fleet Bundle from both fleet workspace namespaces", func() {
 			bundleGVK := schema.GroupVersionKind{Group: "fleet.cattle.io", Version: "v1alpha1", Kind: "Bundle"}
 
-			// A workload may live in either fleet workspace (fleet-local for the
-			// management cluster, fleet-default for downstream). The operator deletes
-			// the Bundle from both, so exercise both branches of that loop.
-			for _, ns := range []string{"fleet-local", "fleet-default"} {
-				fleetNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
-				_ = k8sClient.Create(ctx, fleetNS) // ignore error if already exists
-
-				// Fleet generates this Bundle from the HelmOp and links it only by a
-				// label (no ownerReference), so deleting the HelmOp does not reliably
-				// garbage-collect it. The operator must delete it explicitly.
-				bundle := &unstructured.Unstructured{}
-				bundle.SetGroupVersionKind(bundleGVK)
-				bundle.SetName("fleet-del-bundle")
-				bundle.SetNamespace(ns)
-				Expect(k8sClient.Create(ctx, bundle)).To(Succeed())
-			}
-
 			wl := &aiplatformv1alpha1.AIWorkload{
 				ObjectMeta: metav1.ObjectMeta{Name: "fleet-del", Namespace: "default"},
 				Spec: aiplatformv1alpha1.AIWorkloadSpec{
@@ -309,6 +292,26 @@ var _ = Describe("AIWorkload Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, wl)).To(Succeed())
+
+			// A workload may live in either fleet workspace (fleet-local for the
+			// management cluster, fleet-default for downstream). The operator deletes
+			// the Bundle from both, so exercise both branches of that loop.
+			for _, ns := range []string{"fleet-local", "fleet-default"} {
+				fleetNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
+				_ = k8sClient.Create(ctx, fleetNS) // ignore error if already exists
+
+				// Fleet generates this Bundle from the HelmOp and links it only by a
+				// label (no ownerReference), so deleting the HelmOp does not reliably
+				// garbage-collect it. The operator must delete it explicitly.
+				bundle := &unstructured.Unstructured{}
+				bundle.SetGroupVersionKind(bundleGVK)
+				bundle.SetName("fleet-del-bundle")
+				bundle.SetNamespace(ns)
+				// The operator deletes only Fleet objects carrying this workload's
+				// UID (or provably its browser-created HelmOp).
+				bundle.SetLabels(map[string]string{"ai-factory.suse.com/workload-uid": string(wl.UID)})
+				Expect(k8sClient.Create(ctx, bundle)).To(Succeed())
+			}
 
 			r := reconciler()
 			// First reconcile adds the finalizer.

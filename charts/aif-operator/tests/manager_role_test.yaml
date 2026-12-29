@@ -1,0 +1,31 @@
+suite: manager ClusterRole — operator permissions on Fleet objects
+templates:
+  - templates/rbac/manager-role.yaml
+chart:
+  version: 9.9.9
+  appVersion: 9.9.9
+# The chart refuses pinned versions older than its appVersion (upgrade guard,
+# see upgrade_guard_test.yaml); pin them to the suite's appVersion so the
+# release workflow's version rewrites cannot break these assertions.
+set:
+  manager.image.tag: "9.9.9"
+  aiExtension.source.helm.version: "9.9.9"
+  aiExtension.extension.version: "9.9.9"
+release:
+  name: my-release
+  namespace: aif-operator
+tests:
+  # The operator takes over a browser-created App HelmOp with a full Update
+  # (server-side apply alone cannot drop the browser's stale fields), so it
+  # needs update on helmops, not only patch.
+  - it: the manager ClusterRole can create, update, patch and delete HelmOps
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [fleet.cattle.io]
+            resources: [helmops]
+            verbs: [create, delete, get, list, patch, update, watch]

@@ -742,7 +742,8 @@ func rekeyUnderDir(in map[string]string, dir string) map[string]string {
 	return out
 }
 
-// ensureBlueprintHelmOp creates (or patches) the HelmOp for one blueprint component.
+// ensureBlueprintHelmOp creates (or patches) the HelmOp for one blueprint component,
+// or the embedded-chart Bundle for a git-backed repo.
 func (r *AIWorkloadReconciler) ensureBlueprintHelmOp(
 	ctx context.Context,
 	w *aiplatformv1alpha1.AIWorkload,
@@ -768,6 +769,46 @@ func (r *AIWorkloadReconciler) ensureBlueprintHelmOp(
 		return r.ensureEmbeddedChartBundle(ctx, w, c, bundleName, repoInfo, false)
 	}
 
+	return r.applyComponentHelmOp(ctx, w, c, bundleName, repoInfo, componentHelmOpOptions{
+		DependsOn:       resolveDependsOn(w, c.DependsOn, r.fleetDependsOnMode(ctx)),
+		Epoch:           r.retryEpochValue(w),
+		HoldDowngrades:  true,
+		RaiseFloor:      true,
+		RecordBaselines: true,
+	})
+}
+
+// componentHelmOpOptions selects the parts of a component's HelmOp that depend
+// on the kind of workload deploying it.
+type componentHelmOpOptions struct {
+	// DependsOn is the HelmOp's spec.dependsOn; nil omits it.
+	DependsOn []any
+	// Epoch is the retry epoch, rendered as spec.forceSyncGeneration.
+	Epoch int64
+	// HoldDowngrades pauses a HelmOp whose pin would downgrade the chart.
+	HoldDowngrades bool
+	// RaiseFloor raises the workload's minimum safe version before applying.
+	RaiseFloor bool
+	// RecordBaselines upserts a status.renderBaselines entry per applied HelmOp.
+	RecordBaselines bool
+	// BeforeApply, when set, runs on each fully rendered HelmOp just before it
+	// is server-side applied. App workloads use it to take over a HelmOp the
+	// browser created (takeOverHelmOp) with the same rendered spec.
+	BeforeApply func(ctx context.Context, desired *unstructured.Unstructured) error
+}
+
+// applyComponentHelmOp server-side applies the HelmOps that deploy one component
+// from an HTTP or OCI ClusterRepo, and returns the render digest. repoInfo is
+// c.ChartRepo as resolved by the caller. Git-backed repos have no URL a HelmOp
+// can pull from; the caller must handle them.
+func (r *AIWorkloadReconciler) applyComponentHelmOp(
+	ctx context.Context,
+	w *aiplatformv1alpha1.AIWorkload,
+	c aiplatformv1alpha1.BlueprintComponent,
+	bundleName string,
+	repoInfo clusterRepoInfo,
+	opts componentHelmOpOptions,
+) (string, error) {
 	isOCI := strings.HasPrefix(repoInfo.URL, "oci://")
 	helmSpec := map[string]any{
 		"version": c.ChartVersion,
@@ -821,9 +862,6 @@ func (r *AIWorkloadReconciler) ensureBlueprintHelmOp(
 		helmSpec["valuesFrom"] = valuesFrom
 	}
 
-	epoch := r.retryEpochValue(w)
-	dependsOn := resolveDependsOn(w, c.DependsOn, r.fleetDependsOnMode(ctx))
-
 	digest := perHelmOpRenderDigest(ComponentRenderInputs{
 		ChartRepo:    c.ChartRepo,
 		ChartName:    c.ChartName,
@@ -835,13 +873,15 @@ func (r *AIWorkloadReconciler) ensureBlueprintHelmOp(
 		RepoURL:      repoInfo.URL,
 		Targets:      w.Spec.TargetClusters,
 		Values:       vals,
-		DependsOn:    dependsOn,
+		DependsOn:    opts.DependsOn,
 		ValuesFrom:   valuesFrom,
 	})
 
 	localTargets, downstreamTargets := splitWorkloadTargets(w)
-	if err := r.raiseMinimumSafeVersion(ctx, w); err != nil {
-		return "", err
+	if opts.RaiseFloor {
+		if err := r.raiseMinimumSafeVersion(ctx, w); err != nil {
+			return "", err
+		}
 	}
 
 	for _, pair := range []struct {
@@ -881,45 +921,55 @@ func (r *AIWorkloadReconciler) ensureBlueprintHelmOp(
 		// BundleSpec→BundleDeploymentOptions inline), NOT under spec.helm — Fleet's HelmOp
 		// schema declares spec.forceSyncGeneration and rejects spec.helm.forceSyncGeneration.
 		// Omitted at epoch 0 (see renderForceSyncGeneration).
-		if renderForceSyncGeneration(epoch) {
-			_ = unstructured.SetNestedField(ho.Object, epoch, "spec", "forceSyncGeneration")
+		if renderForceSyncGeneration(opts.Epoch) {
+			_ = unstructured.SetNestedField(ho.Object, opts.Epoch, "spec", "forceSyncGeneration")
 		}
 		_ = unstructured.SetNestedSlice(ho.Object, pair.targets, "spec", "targets")
-		if dependsOn != nil {
-			_ = unstructured.SetNestedSlice(ho.Object, dependsOn, "spec", "dependsOn")
+		if opts.DependsOn != nil {
+			_ = unstructured.SetNestedSlice(ho.Object, opts.DependsOn, "spec", "dependsOn")
 		}
 		if repoInfo.ClientSecret != "" {
 			_ = unstructured.SetNestedField(ho.Object, repoInfo.ClientSecret, "spec", "helmSecretName")
 		}
 
-		// Pause the HelmOp in Fleet while its cluster may run a newer chart than
-		// the pin and deploying the pin would downgrade that chart (see holdHelmOp).
-		held, err := r.holdHelmOp(ctx, w, pair.ns, bundleName)
-		if err != nil {
-			return "", fmt.Errorf("check HelmOp %s/%s for an unpinned chart: %w", pair.ns, bundleName, err)
+		if opts.HoldDowngrades {
+			// Pause the HelmOp in Fleet while its cluster may run a newer chart than
+			// the pin and deploying the pin would downgrade that chart (see holdHelmOp).
+			held, err := r.holdHelmOp(ctx, w, pair.ns, bundleName)
+			if err != nil {
+				return "", fmt.Errorf("check HelmOp %s/%s for an unpinned chart: %w", pair.ns, bundleName, err)
+			}
+			if held {
+				log.FromContext(ctx).Info("Pausing HelmOp: an unpinned chart was installed and deploying the pin would downgrade the chart",
+					"namespace", pair.ns, "name", bundleName)
+				_ = unstructured.SetNestedField(ho.Object, true, "spec", "paused")
+			}
 		}
-		if held {
-			log.FromContext(ctx).Info("Pausing HelmOp: an unpinned chart was installed and deploying the pin would downgrade the chart",
-				"namespace", pair.ns, "name", bundleName)
-			_ = unstructured.SetNestedField(ho.Object, true, "spec", "paused")
+
+		if opts.BeforeApply != nil {
+			if err := opts.BeforeApply(ctx, ho); err != nil {
+				return "", err
+			}
 		}
 
 		if err := r.Patch(ctx, ho, client.Apply,
 			client.ForceOwnership,
-			client.FieldOwner("aif-operator"),
+			client.FieldOwner(operatorFieldManager),
 		); err != nil {
 			return "", fmt.Errorf("patch HelmOp %s/%s: %w", pair.ns, bundleName, err)
 		}
 
-		// Record baseline after successful Patch: the HelmOp now carries UID, generation,
-		// and the current render digest label. Upsert a baseline entry for this HelmOp.
-		w.Status.RenderBaselines = upsertRenderBaseline(w.Status.RenderBaselines, aiplatformv1alpha1.RenderBaseline{
-			HelmOpUID:           string(ho.GetUID()),
-			RenderDigest:        digest,
-			RetryEpoch:          epoch,
-			HelmOpGeneration:    ho.GetGeneration(),
-			AcceptedFingerprint: acceptedConditionFingerprint(ho),
-		})
+		if opts.RecordBaselines {
+			// Record baseline after successful Patch: the HelmOp now carries UID, generation,
+			// and the current render digest label. Upsert a baseline entry for this HelmOp.
+			w.Status.RenderBaselines = upsertRenderBaseline(w.Status.RenderBaselines, aiplatformv1alpha1.RenderBaseline{
+				HelmOpUID:           string(ho.GetUID()),
+				RenderDigest:        digest,
+				RetryEpoch:          opts.Epoch,
+				HelmOpGeneration:    ho.GetGeneration(),
+				AcceptedFingerprint: acceptedConditionFingerprint(ho),
+			})
+		}
 	}
 	return digest, nil
 }
