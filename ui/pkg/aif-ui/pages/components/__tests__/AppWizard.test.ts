@@ -11,8 +11,7 @@ import {
   createOrUpgradeApp, ensurePullSecretOnAllSAs, ensureRegistrySecretSimple, ensureServiceAccountPullSecret, fetchChartDefaultValues, fetchUserNamespaces, findChartInRepo, listChartVersions, listClusterRepos,
 } from '../../../services/rancher-apps';
 import { isManagedRepoName } from '../../../services/app-collection';
-import { getRegistryStatus } from '../../../utils/operator-api';
-import { createFleetBundle } from '../../../services/fleet-bundle';
+import { createAIWorkload, getRegistryStatus, updateAIWorkload } from '../../../utils/operator-api';
 import { publishToFleetGit } from '../../../services/git-publish';
 import { hasAifVerb } from '../../../utils/access';
 import { installPermissionProblems } from '../../../utils/access-review';
@@ -40,7 +39,6 @@ vi.mock('../../../services/rancher-apps', async (original) => ({
 }));
 vi.mock('../../../services/fleet-bundle', async (original) => ({
   ...await original<typeof import('../../../services/fleet-bundle')>(),
-  createFleetBundle:              vi.fn().mockResolvedValue('bundle'),
   ensureAppCollectionPullSecrets: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('../../../services/git-publish', () => ({ publishToFleetGit: vi.fn().mockResolvedValue('commit') }));
@@ -185,23 +183,12 @@ describe('app wizard image pull secrets', () => {
     ] as any);
     vi.mocked(getRegistryStatus).mockReset().mockResolvedValue(ALL_CONFIGURED);
     vi.mocked(ensureRegistrySecretSimple).mockClear();
-    vi.mocked(createFleetBundle).mockClear();
     vi.mocked(publishToFleetGit).mockClear();
     vi.mocked(createOrUpgradeApp).mockClear();
     vi.mocked(ensureServiceAccountPullSecret).mockClear();
     vi.mocked(ensurePullSecretOnAllSAs).mockClear();
   });
   afterEach(() => vi.mocked(listClusterRepos).mockResolvedValue([]));
-
-  it('references the operator secret for a FleetBundle install without creating secrets', async () => {
-    const vm = await wizardWith('FleetBundle');
-    await vm.submit();
-
-    expect(ensureRegistrySecretSimple).not.toHaveBeenCalled();
-    expect(createFleetBundle).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      additionalPullSecretNames: [COMBINED], library: 'suse-ai',
-    }));
-  });
 
   it('puts the operator secret in the values of a local Helm install', async () => {
     const vm = await wizardWith('Helm');
@@ -277,18 +264,6 @@ describe('app wizard image pull secrets', () => {
     expect(createOrUpgradeApp).toHaveBeenCalledTimes(1);
     const values = vi.mocked(createOrUpgradeApp).mock.calls[0][5] as Record<string, any>;
     expect(values.operator).toEqual({ repository: 'registry.internal.example/nvidia', imagePullSecrets: ['ngc-secret'] });
-  });
-
-  it('replaces a legacy per-registry secret with the operator secret on a FleetBundle upgrade', async () => {
-    const legacy = [{ name: LEGACY }];
-    const vm = await wizardWith('FleetBundle', 'manage', { imagePullSecrets: legacy, global: { imagePullSecrets: legacy } });
-    await vm.submit();
-
-    expect(ensureRegistrySecretSimple).not.toHaveBeenCalled();
-    const params = vi.mocked(createFleetBundle).mock.calls[0][1];
-    expect(params.additionalPullSecretNames).toEqual([COMBINED]);
-    // The real createFleetBundle merges these names into imagePullSecrets and drops the legacy one.
-    expect(params.additionalPullSecretNames?.some(n => n.startsWith('suse-ai-pull-secret-'))).toBe(false);
   });
 
   it('passes only the operator secret on a GitOps upgrade', async () => {
@@ -403,21 +378,160 @@ describe('app wizard image pull secrets', () => {
     expect(vm.form.values.global).toBeUndefined();
   });
 
-  it('keeps installing with no pull secret names when the registry status is unavailable', async () => {
-    vi.mocked(getRegistryStatus).mockRejectedValue(new Error('operator down'));
-    const vm = await wizardWith('FleetBundle');
-    await vm.submit();
-
-    expect(createFleetBundle).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ additionalPullSecretNames: [] }));
-    expect(vm.error).toBeNull();
-  });
-
   it('keeps a GitOps install going with no pull secret names when the registry status is unavailable', async () => {
     vi.mocked(getRegistryStatus).mockRejectedValue(new Error('operator down'));
     const vm = await wizardWith('GitOps');
     await vm.submit();
 
     expect(publishToFleetGit).toHaveBeenCalledWith(expect.objectContaining({ pullSecretNames: [] }));
+  });
+});
+
+describe('app wizard FleetBundle strategy only records the workload', () => {
+  const PENDING = { phase: 'Pending', clusterStatuses: [] };
+
+  beforeEach(() => {
+    vi.mocked(listClusterRepos).mockResolvedValue([{
+      metadata: { name: 'application-collection' },
+      spec:     { url: 'oci://dp.apps.rancher.io/charts', clientSecret: { name: 'repo-auth', namespace: 'cattle-system' } },
+    }] as any);
+    vi.mocked(getRegistryStatus).mockReset().mockResolvedValue({ applicationCollection: true, suseRegistry: true, nvidia: true });
+    vi.mocked(createAIWorkload).mockReset();
+    vi.mocked(updateAIWorkload).mockReset();
+    vi.mocked(ensureRegistrySecretSimple).mockClear();
+    vi.mocked(createOrUpgradeApp).mockClear();
+  });
+  afterEach(() => vi.mocked(listClusterRepos).mockResolvedValue([]));
+
+  const fleetOrSecretRequests = (vm: any) => vm.$store.dispatch.mock.calls
+    .filter(([, req]: [string, any]) => /fleet\.cattle\.io|\/helmops|\/secrets/.test(req?.url || ''));
+
+  async function fleetWizard(mode: 'install' | 'manage' = 'install', clusters = ['local']) {
+    const vm = await wizardWith('FleetBundle', mode, { replicas: 2 });
+    vm.form.clusters = clusters;
+    await flushPromises();
+    vm.$store.dispatch.mockClear();
+    return vm;
+  }
+
+  it('creates one AIWorkload per cluster on install, and no Fleet or Secret request', async () => {
+    const vm = await fleetWizard('install', ['local', 'c-1']);
+    await vm.submit();
+    await flushPromises();
+
+    expect(createAIWorkload).toHaveBeenCalledTimes(2);
+    for (const clusterId of ['local', 'c-1']) {
+      expect(createAIWorkload).toHaveBeenCalledWith(vm.form.namespace, `coredns-${ clusterId }`, expect.objectContaining({
+        deployStrategy:   'FleetBundle',
+        targetClusters:   [clusterId],
+        componentValues:  [{ componentName: 'coredns', values: {
+          replicas: 2, imagePullSecrets: [{ name: 'suse-ai-pull-combined' }], global: { imagePullSecrets: [{ name: 'suse-ai-pull-combined' }] },
+        } }],
+        fleetBundleNames: [expect.stringContaining(clusterId)],
+      }), PENDING);
+    }
+    expect(fleetOrSecretRequests(vm)).toEqual([]);
+    expect(ensureRegistrySecretSimple).not.toHaveBeenCalled();
+    expect(vm.installProgress.map((p: any) => p.status)).toEqual(['success', 'success']);
+  });
+
+  it('updates the AIWorkload on upgrade, and makes no Fleet or Secret request', async () => {
+    const vm = await fleetWizard('manage');
+    await vm.submit();
+    await flushPromises();
+
+    expect(updateAIWorkload).toHaveBeenCalledTimes(1);
+    expect(updateAIWorkload).toHaveBeenCalledWith('coredns-system', 'coredns-local', expect.objectContaining({
+      deployStrategy: 'FleetBundle', fleetBundleNames: [expect.any(String)],
+    }), PENDING);
+    expect(createAIWorkload).not.toHaveBeenCalled();
+    expect(fleetOrSecretRequests(vm)).toEqual([]);
+    expect(ensureRegistrySecretSimple).not.toHaveBeenCalled();
+    expect(vm.installProgress.map((p: any) => p.status)).toEqual(['success']);
+  });
+
+  const recordedValues = (mock: typeof createAIWorkload) => vi.mocked(mock).mock.calls[0][2].componentValues![0].values as Record<string, any>;
+
+  it.each([
+    ['install', createAIWorkload],
+    ['manage', updateAIWorkload],
+  ] as const)('replaces a legacy per-registry secret with the operator secret in the recorded values (%s)', async (mode, record) => {
+    const legacy = [{ name: 'suse-ai-pull-secret-dp-apps-rancher-io' }];
+    const vm = await wizardWith('FleetBundle', mode, { imagePullSecrets: [{ name: 'my-mirror' }, ...legacy], global: { imagePullSecrets: legacy } });
+    vm.$store.dispatch.mockClear();
+    await vm.submit();
+    await flushPromises();
+
+    const values = recordedValues(record);
+    expect(values.imagePullSecrets).toEqual([{ name: 'my-mirror' }, { name: 'suse-ai-pull-combined' }]);
+    expect(values.global.imagePullSecrets).toEqual([{ name: 'suse-ai-pull-combined' }]);
+    expect(fleetOrSecretRequests(vm)).toEqual([]);
+    expect(ensureRegistrySecretSimple).not.toHaveBeenCalled();
+  });
+
+  it('records the values unchanged when the registry status is unavailable', async () => {
+    vi.mocked(getRegistryStatus).mockRejectedValue(new Error('operator down'));
+    const vm = await fleetWizard();
+    await vm.submit();
+    await flushPromises();
+
+    expect(recordedValues(createAIWorkload)).toEqual({ replicas: 2 });
+    expect(vm.error).toBeNull();
+  });
+
+  it('marks only the cluster whose AIWorkload could not be created as failed', async () => {
+    vi.mocked(createAIWorkload).mockImplementation(async (_ns, name) => {
+      if (name === 'coredns-c-1') throw new Error('forbidden');
+      return {} as any;
+    });
+    const vm = await fleetWizard('install', ['local', 'c-1']);
+    await vm.submit();
+    await flushPromises();
+
+    expect(vm.installProgress.map((p: any) => p.status)).toEqual(['success', 'failed']);
+    expect(vm.installProgress[1].error).toBe('forbidden');
+    expect(vm.error).toContain('1 of 2');
+  });
+
+  it('reports a failed upgrade when the AIWorkload cannot be updated', async () => {
+    vi.mocked(updateAIWorkload).mockRejectedValue(new Error('forbidden'));
+    const vm = await fleetWizard('manage');
+    await vm.submit();
+    await flushPromises();
+
+    expect(vm.installProgress.map((p: any) => p.status)).toEqual(['failed']);
+    expect(vm.error).toContain('forbidden');
+  });
+
+  it.each(['onProgressModalRetryFailed', 'onProgressModalRetryAll'])('%s records the workload again instead of installing from the browser', async (retry) => {
+    vi.mocked(createAIWorkload).mockRejectedValueOnce(new Error('operator down'));
+    const vm = await fleetWizard();
+    await vm.submit();
+    await flushPromises();
+    expect(vm.installProgress[0].status).toBe('failed');
+
+    await vm[retry]();
+    await flushPromises();
+
+    expect(createAIWorkload).toHaveBeenCalledTimes(2);
+    expect(createOrUpgradeApp).not.toHaveBeenCalled();
+    expect(fleetOrSecretRequests(vm)).toEqual([]);
+    expect(vm.installProgress[0].status).toBe('success');
+    expect(vm.error).toBeNull();
+  });
+
+  it('retries a failed upgrade by updating the AIWorkload again', async () => {
+    vi.mocked(updateAIWorkload).mockRejectedValueOnce(new Error('operator down'));
+    const vm = await fleetWizard('manage');
+    await vm.submit();
+    await flushPromises();
+
+    await vm.onProgressModalRetryAll();
+    await flushPromises();
+
+    expect(updateAIWorkload).toHaveBeenCalledTimes(2);
+    expect(createOrUpgradeApp).not.toHaveBeenCalled();
+    expect(vm.installProgress[0].status).toBe('success');
   });
 });
 

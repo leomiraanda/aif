@@ -36,7 +36,7 @@ export async function canI(store: Dispatchable, check: AccessCheck): Promise<boo
   }
 }
 
-export type InstallPermissionReason = 'cluster-owner' | 'namespace' | 'fleet-workspace' | 'fleet-local';
+export type InstallPermissionReason = 'cluster-owner' | 'namespace';
 
 export interface InstallPermissionProblem {
   clusterId: string;
@@ -69,8 +69,7 @@ export async function clusterOwnershipProblems(store: Dispatchable, clusters: st
  *    cluster, so they need write access in the target namespace (Project
  *    Member or higher on its project). Checked with `create secrets`, which
  *    Helm needs for its release record.
- *  - FleetBundle: the UI creates a HelmOp in the Fleet workspace on local
- *    (fleet-local for the local cluster, fleet-default otherwise).
+ *  - FleetBundle: the operator creates the HelmOp; nothing more to check.
  *  - GitOps: the operator publishes; nothing more to check here (Settings
  *    access is gated by canCreateWorkload in AppWizard).
  */
@@ -99,22 +98,6 @@ async function strategyPermissionProblems(
     })));
 
     return results.filter((r) => !r.ok).map((r) => ({ clusterId: r.clusterId, reason: 'namespace' as const }));
-  }
-
-  if (strategy === 'FleetBundle') {
-    const results = await Promise.all(clusters.map(async(clusterId) => {
-      const workspace = clusterId === 'local' ? 'fleet-local' : 'fleet-default';
-
-      return {
-        clusterId,
-        reason: (clusterId === 'local' ? 'fleet-local' : 'fleet-workspace') as InstallPermissionReason,
-        ok:     await canI(store, {
-          clusterId: 'local', verb: 'create', group: 'fleet.cattle.io', resource: 'helmops', namespace: workspace,
-        }),
-      };
-    }));
-
-    return results.filter((r) => !r.ok).map(({ clusterId, reason }) => ({ clusterId, reason }));
   }
 
   return [];

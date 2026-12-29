@@ -66,30 +66,13 @@ describe('installPermissionProblems', () => {
     expect(problems).toEqual([]);
   });
 
-  it('FleetBundle: checks HelmOp create in fleet-default on local for downstream targets', async () => {
+  it.each(['local', 'c-1'])('FleetBundle: only the ownership check runs for %s (the operator creates the HelmOp)', async (clusterId) => {
     const store = storeAllowing((_url, attrs) => isOwnership(attrs));
 
-    const problems = await installPermissionProblems(store, {
-      strategy: 'FleetBundle', clusters: ['c-1'], namespace: 'team-a',
-    });
-
-    expect(store.dispatch).toHaveBeenCalledWith('rancher/request', expect.objectContaining({
-      url:  '/k8s/clusters/local/apis/authorization.k8s.io/v1/selfsubjectaccessreviews',
-      data: expect.objectContaining({
-        spec: { resourceAttributes: { verb: 'create', group: 'fleet.cattle.io', resource: 'helmops', namespace: 'fleet-default' } },
-      }),
-    }));
-    expect(problems).toEqual([expect.objectContaining({ clusterId: 'c-1', reason: 'fleet-workspace' })]);
-  });
-
-  it('FleetBundle: targeting local checks fleet-local and reports it as admin-only', async () => {
-    const store = storeAllowing((_url, attrs) => isOwnership(attrs));
-
-    const problems = await installPermissionProblems(store, {
-      strategy: 'FleetBundle', clusters: ['local'], namespace: 'team-a',
-    });
-
-    expect(problems).toEqual([expect.objectContaining({ clusterId: 'local', reason: 'fleet-local' })]);
+    await expect(installPermissionProblems(store, {
+      strategy: 'FleetBundle', clusters: [clusterId], namespace: 'team-a',
+    })).resolves.toEqual([]);
+    expect(store.dispatch).toHaveBeenCalledTimes(1);
   });
 
   it('GitOps: only the ownership check runs (the operator publishes)', async () => {

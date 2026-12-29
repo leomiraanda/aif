@@ -37,7 +37,7 @@ import { operatorErrorMessage } from '../../utils/operator-config';
 import { adaptPullSecretShapeForChart, mergeImagePullSecrets, operatorPullSecretNames } from '../../utils/pull-secrets';
 import { useFleetGitConfigured } from '../../composables/useFleetGitConfigured';
 import { useClusterDisplayNames } from '../../composables/useClusterDisplayNames';
-import { createFleetBundle, buildBundleName, buildBundleNameForCluster, ensureAppCollectionPullSecrets, injectNvidiaPullSecretRefs, disableNvidiaChartSecrets } from '../../services/fleet-bundle';
+import { buildBundleName, buildBundleNameForCluster, ensureAppCollectionPullSecrets, injectNvidiaPullSecretRefs, disableNvidiaChartSecrets } from '../../services/fleet-bundle';
 import { publishToFleetGit }                          from '../../services/git-publish';
 import { crNameForCluster, defaultInstallNamespace } from '../../utils/workload-name';
 import { readLibraryFilter, withLibraryFilter } from '../../utils/catalog-route';
@@ -72,7 +72,7 @@ const store = vm.$store;
 const router = vm.$router;
 
 // Gates the Install/Finish button on the AIF CRD layer, independent of the
-// Project-Member/Fleet-workspace grants the install itself also needs (see
+// Project-Member grants a Helm install itself also needs (see
 // the required-role-bundle note in the RBAC roadmap doc) — this check alone
 // does not guarantee the install succeeds, only that the user may attempt it.
 // GitOps additionally calls publishToFleetGit (POST /api/v1/git/publish),
@@ -177,7 +177,7 @@ const wizardSteps = computed(() => [
 const currentStep = ref(0);
 
 // Permissions the install needs outside AIF's own resources (target namespace
-// for Helm, Fleet workspace for FleetBundle), checked on the Review step so a
+// for Helm), checked on the Review step so a
 // missing grant is a clear message rather than a 403 halfway through.
 const installProblems = ref<InstallPermissionProblem[]>([]);
 const checkingInstallPermissions = ref(false);
@@ -211,15 +211,6 @@ const installProblemMessages = computed(() => installProblems.value.map(({ clust
     return t('suseai.wizard.permissions.clusterOwner',
       'You can only deploy to clusters you own. You are not Cluster Owner of {cluster}.', args);
   }
-  if (reason === 'fleet-local') {
-    return t('suseai.wizard.permissions.fleetLocal',
-      'Fleet installs to {cluster} need a Rancher administrator: its Fleet workspace (fleet-local) is admin-only. Use the Helm strategy instead.', args);
-  }
-  if (reason === 'fleet-workspace') {
-    return t('suseai.wizard.permissions.fleetWorkspace',
-      'You cannot create Fleet HelmOps for {cluster}. Ask an administrator for the AIF Editor role or Fleet workspace access.', args);
-  }
-
   return t('suseai.wizard.permissions.namespace',
     'You cannot install into namespace "{namespace}" on {cluster}. You need Project Member (or higher) on the project that namespace belongs to. A new namespace belongs to no project, so pick an existing namespace from one of your projects.', args);
 }));
@@ -972,75 +963,52 @@ function applyPerClusterResults(results: PromiseSettledResult<unknown>[], succes
   }
 }
 
+// Records one cluster's FleetBundle workload. That record is the whole install
+// or upgrade: the operator creates the Fleet HelmOp and delivers the secrets.
+function recordFleetBundle(bundleName: string, clusterId: string) {
+  return recordAIWorkload({ [clusterId]: bundleName }, 'FleetBundle', clusterId, { phase: 'Pending', clusterStatuses: [] });
+}
+
+// Per-cluster bundle name keeps two AIWorkloads installing the same chart to
+// different downstream clusters from clobbering each other in fleet-default.
+function fleetBundleNameFor(clusterId: string): string {
+  return isManageMode.value ? getManagedBundleName() : buildBundleNameForCluster(form.value.release, form.value.namespace, clusterId);
+}
+
+// Records each cluster independently: one failure leaves the others in place.
+async function recordFleetBundles(clusterIds: string[]) {
+  error.value = null;
+  await Promise.all(clusterIds.map(async(clusterId) => {
+    try {
+      await recordFleetBundle(fleetBundleNameFor(clusterId), clusterId);
+      updateClusterProgress(clusterId, {
+        status: 'success', progress: 100, message: 'Scheduled for deployment — monitor status on Workloads page',
+      });
+    } catch (e: any) {
+      updateClusterProgress(clusterId, { status: 'failed', message: e?.message || 'Unknown error', error: e?.message || 'Unknown error' });
+    }
+  }));
+}
+
 async function performFleetBundleInstall() {
   installProgress.value = form.value.clusters.map(clusterId => ({
     clusterId,
     clusterName: clusterDisplayName(clusterId),
     status:      'installing' as const,
     progress:    10,
-    message:     'Resolving image pull secrets...',
+    message:     'Creating workloads (one per cluster)...',
   }));
   showProgressModal.value = true;
 
   try {
-    // Per-cluster bundle name keeps two AIWorkloads installing the same chart
-    // to different downstream clusters from clobbering each other in
-    // fleet-default. Tracked here so the AIWorkload CR for each cluster
-    // records its specific bundle name.
-    const bundleNamesByCluster: Record<string, string> = {};
-    for (const clusterId of form.value.clusters) {
-      bundleNamesByCluster[clusterId] = buildBundleNameForCluster(
-        form.value.release, form.value.namespace, clusterId,
-      );
-    }
-
-    const repos = await listClusterRepos(store);
-    const repoObj = repos.find((r: any) => r?.metadata?.name === form.value.chartRepo);
-    const chartRepoUrl = repoObj?.spec?.url || repoObj?.spec?.ociRepo || '';
-    const library = getLibraryForClusterRepo(form.value.chartRepo, chartRepoUrl, repoObj?.metadata?.labels);
-
-    // Reference the operator-delivered pull secrets, which cover every configured
-    // registry, so subchart images from a different registry are covered too.
-    const extraPullSecretNames = await resolveOperatorPullSecretNames(library, 'FleetBundle');
-
-    updateAllProgress(50, 'Creating Fleet Bundles (one per cluster)...');
-    // One bundle per cluster — Fleet's per-workspace name uniqueness means
-    // sharing a name across clusters in fleet-default would silently overwrite.
     // Per-cluster independence: a failure on one cluster must not roll back or
     // mark failed the clusters that already succeeded (mirrors
     // BlueprintInstallWizard.onInstall).
-    const results = await Promise.allSettled(form.value.clusters.map(async clusterId => {
-      // Create the AIWorkload CR BEFORE the workload HelmOp. The operator's
-      // pull-secret delivery (downstream secret bundle + SA-merge) is driven
-      // off the AIWorkload CR, while createFleetBundle's HelmOp starts the
-      // chart install immediately. Recording the CR first lets the operator
-      // begin delivering imagePullSecrets ahead of (or concurrent with) the
-      // chart install, instead of racing behind it — otherwise the chart's
-      // pods/ServiceAccounts can come up before the SUSE-AI pull secret lands,
-      // which surfaces as ImagePullBackOff on FleetBundle installs (the GitOps
-      // path masks this race because its git→Fleet sync is inherently slower).
-      await recordAIWorkload(bundleNamesByCluster, 'FleetBundle', clusterId, { phase: 'Pending', clusterStatuses: [] });
-      await createFleetBundle(store, {
-        bundleName:                bundleNamesByCluster[clusterId],
-        release:                   form.value.release,
-        chartRepo:                 form.value.chartRepo,
-        chartRepoUrl,
-        chartName:                 form.value.chartName,
-        chartVersion:              form.value.chartVersion,
-        values:                    form.value.values,
-        targetNamespace:           form.value.namespace,
-        targetClusterIds:          [clusterId],
-        additionalPullSecretNames: extraPullSecretNames,
-        library,
-      });
-    }));
+    const results = await Promise.allSettled(form.value.clusters.map(
+      async clusterId => recordFleetBundle(fleetBundleNameFor(clusterId), clusterId),
+    ));
 
     applyPerClusterResults(results, 'Scheduled for deployment — monitor status on Workloads page');
-  } catch (e: any) {
-    installProgress.value = installProgress.value.map(p => ({
-      ...p, status: 'failed' as const, error: e?.message || 'Unknown error',
-    }));
-    throw e;
   } finally {
     submitting.value = false;
   }
@@ -1176,7 +1144,16 @@ async function recordAIWorkload(
     const repos = await listClusterRepos(store);
     const repoObj = repos.find((r: any) => r?.metadata?.name === form.value.chartRepo);
     const chartRepoUrl = repoObj?.spec?.url || repoObj?.spec?.ociRepo || '';
-    const vendor = getLibraryForClusterRepo(form.value.chartRepo, chartRepoUrl, repoObj?.metadata?.labels) === 'nvidia' ? 'nvidia' : 'suse';
+    const library = getLibraryForClusterRepo(form.value.chartRepo, chartRepoUrl, repoObj?.metadata?.labels);
+    const vendor = library === 'nvidia' ? 'nvidia' : 'suse';
+
+    // The operator treats recorded imagePullSecrets as the user's choice, so a
+    // FleetBundle record must already name the operator secret in place of any
+    // legacy one. The merge only reassigns keys, so a shallow copy is enough.
+    const values = { ...form.value.values };
+    if (strategy === 'FleetBundle' && library === 'suse-ai') {
+      applySuseImagePullSecrets(values, library, await resolveOperatorPullSecretNames(library, 'FleetBundle'));
+    }
 
     const fleetBundleName = fleetBundleNamesByCluster[clusterId];
     const spec = {
@@ -1196,7 +1173,7 @@ async function recordAIWorkload(
       deployStrategy:   strategy,
       componentValues:  [{
         componentName: form.value.chartName,
-        values:        form.value.values,
+        values,
       }],
       fleetBundleNames: strategy !== 'Helm' && fleetBundleName ? [fleetBundleName] : undefined,
     };
@@ -1215,6 +1192,8 @@ async function recordAIWorkload(
       await createAIWorkload(form.value.namespace, crName, spec, { phase, clusterStatuses });
     }
   } catch (e) {
+    // For FleetBundle the record is the deployment, so the failure must show.
+    if (strategy === 'FleetBundle') throw e;
     console.warn('[SUSE-AI] Failed to record AIWorkload CR (non-fatal):', e);
   }
 }
@@ -1318,14 +1297,7 @@ async function onProgressModalRetryAll() {
 
   submitting.value = true;
 
-  const clusterIds = installProgress.value.map(p => p.clusterId);
-
-  if (isManageMode.value) {
-    await upgradeSingleCluster(clusterIds[0]);
-  } else {
-    // Re-run installation with parallelization
-    await installWithConcurrencyLimit(clusterIds, INSTALL_CONCURRENCY);
-  }
+  await retryClusters(installProgress.value.map(p => p.clusterId));
 
   submitting.value = false;
 }
@@ -1345,16 +1317,20 @@ async function onProgressModalRetryFailed() {
 
   submitting.value = true;
 
-  const failedIds = failedClusters.map(p => p.clusterId);
-
-  if (isManageMode.value) {
-    await upgradeSingleCluster(failedIds[0]);
-  } else {
-    // Re-run installation with parallelization
-    await installWithConcurrencyLimit(failedIds, INSTALL_CONCURRENCY);
-  }
+  await retryClusters(failedClusters.map(p => p.clusterId));
 
   submitting.value = false;
+}
+
+async function retryClusters(clusterIds: string[]) {
+  if (form.value.deployType === 'FleetBundle') {
+    await recordFleetBundles(clusterIds);
+  } else if (isManageMode.value) {
+    await upgradeSingleCluster(clusterIds[0]);
+  } else {
+    // Re-run installation with parallelization
+    await installWithConcurrencyLimit(clusterIds, INSTALL_CONCURRENCY);
+  }
 }
 
 function onProgressModalContinueAnyway() {
@@ -1391,7 +1367,7 @@ async function installToCluster(
   // NVIDIA charts reference the operator-delivered ngc-secret / ngc-api by name
   // in their vendor-specific value shapes. Without this, team-repo NIM charts
   // default to a hardcoded `nvcrimagepullsecret` that nothing creates and their
-  // pods ImagePullBackOff. Mirrors the Fleet path (createFleetBundle) and the
+  // pods ImagePullBackOff. Mirrors the GitOps path (buildFleetBundleYAML) and the
   // operator's Blueprint path (blueprint.go injectNvidiaPullSecretRefs).
   if (library === 'nvidia') {
     disableNvidiaChartSecrets(v, 'nvidia');
@@ -1494,40 +1470,18 @@ async function performFleetBundleUpgrade() {
     clusterName: clusterDisplayName(clusterId),
     status:      'installing' as const,
     progress:    10,
-    message:     'Updating Fleet Bundle...',
+    message:     'Updating workload...',
   }));
   showProgressModal.value = true;
 
   try {
-    const repos = await listClusterRepos(store);
-    const repoObj = repos.find((r: any) => r?.metadata?.name === form.value.chartRepo);
-    const chartRepoUrl = repoObj?.spec?.url || repoObj?.spec?.ociRepo || '';
-    const library = getLibraryForClusterRepo(form.value.chartRepo, chartRepoUrl, repoObj?.metadata?.labels);
-    const extraPullSecretNames = await resolveOperatorPullSecretNames(library, 'FleetBundle upgrade');
-
-    updateAllProgress(60, 'Updating Fleet Bundle...');
-    await createFleetBundle(store, {
-      bundleName,
-      release:                  form.value.release,
-      chartRepo:                form.value.chartRepo,
-      chartRepoUrl,
-      chartName:                form.value.chartName,
-      chartVersion:             form.value.chartVersion,
-      values:                   form.value.values,
-      targetNamespace:          form.value.namespace,
-      targetClusterIds:         form.value.clusters,
-      additionalPullSecretNames: extraPullSecretNames,
-      library,
-    });
+    // Upgrade flow operates on a single AIWorkload CR (form.value.clusters[0]
+    // is the cluster the user is editing in manage mode).
+    await recordFleetBundle(bundleName, form.value.clusters[0]);
 
     updateAllProgress(100, 'Update scheduled — Fleet will reconcile to new version');
     installProgress.value = installProgress.value.map(p => ({ ...p, status: 'success' as const }));
     managedFleetBundleNames.value = [bundleName];
-
-    // Upgrade flow operates on a single AIWorkload CR (form.value.clusters[0]
-    // is the cluster the user is editing in manage mode).
-    const clusterId = form.value.clusters[0];
-    await recordAIWorkload({ [clusterId]: bundleName }, 'FleetBundle', clusterId, { phase: 'Pending', clusterStatuses: [] });
   } catch (e: any) {
     installProgress.value = installProgress.value.map(p => ({
       ...p, status: 'failed' as const, error: e?.message || 'Unknown error',

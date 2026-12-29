@@ -13,18 +13,11 @@ const APP_COLLECTION_REPO_NAME = 'application-collection';
 
 // OPERATOR_SUSE_PULL_SECRET is the operator-managed combined
 // dockerconfigjson secret (see aif-operator combinedPullSecretName). It covers
-// EVERY configured registry (AppCollection, SUSE Registry, NVIDIA) in a single
-// secret, and the operator delivers it to every target cluster+namespace,
-// driven off the AIWorkload CR — which the wizards record BEFORE the HelmOp, so
-// delivery leads the chart install. For suse-ai charts we reference THIS secret
-// in the pod-spec imagePullSecrets instead of relying solely on the per-registry
-// secrets the UI creates per-cluster: a downstream per-registry write that fails
-// (cross-cluster proxy timing / namespace-not-yet-present) is swallowed and
-// silently drops that registry from imagePullSecrets, which broke image pulls
-// (litellm-database on registry.suse.com → ImagePullBackOff on downstream
-// clusters while local worked). The combined secret is the single robust source;
-// any per-registry names collected remain as harmless extras. Mirrors the
-// operator's suseInjector, which already does this for Blueprint installs.
+// every configured registry (AppCollection, SUSE Registry, NVIDIA) in a single
+// secret, and the operator delivers it to every target cluster+namespace. For
+// suse-ai charts we reference THIS secret in the pod-spec imagePullSecrets
+// rather than relying only on per-registry secrets, whose downstream writes can
+// fail silently and break image pulls. Mirrors the operator's suseInjector.
 
 // withCombinedPullSecret guarantees the operator-managed combined pull secret is
 // referenced (first, de-duplicated) for suse-ai charts. No-op for other
@@ -34,25 +27,6 @@ function withCombinedPullSecret(names: string[], library?: 'suse-ai' | 'nvidia')
     return names;
   }
   return [OPERATOR_SUSE_PULL_SECRET, ...names.filter(n => n !== OPERATOR_SUSE_PULL_SECRET)];
-}
-
-export interface FleetBundleParams {
-  bundleName:              string;
-  // release is the user-facing Helm release name (the value the user picks
-  // in the wizard, defaulted to the chart name). Threaded separately from
-  // bundleName so chart sub-resources templated as `{{ .Release.Name }}-foo`
-  // don't blow past the K8s 63-char DNS-label limit when the bundle name is
-  // long. See decoupling note in createFleetBundle / buildFleetBundleYAML.
-  release:                 string;
-  chartRepo:               string; // ClusterRepo name (used to look up repo URL)
-  chartRepoUrl:            string; // actual OCI/Helm URL for the bundle spec
-  chartName:               string;
-  chartVersion:            string;
-  values:                  Record<string, any>;
-  targetNamespace:         string;
-  targetClusterIds:        string[];
-  additionalPullSecretNames?: string[]; // pre-created pull secrets for extra registries (e.g. subchart registries)
-  library?:                'suse-ai' | 'nvidia'; // library source to determine imagePullSecrets handling
 }
 
 // BUNDLE_NAME_MAX is the K8s metadata.name (DNS-1123 label) limit a Fleet
@@ -127,10 +101,6 @@ async function readClusterRepoAccess(store: any, repoName: string): Promise<Clus
   } catch { return null; }
 }
 
-async function readClusterRepoClientSecret(store: any, repoName: string): Promise<ClientSecretRef | null> {
-  return (await readClusterRepoAccess(store, repoName))?.clientSecret || null;
-}
-
 // ociChartRef builds the OCI chart reference a Fleet HelmOp pulls from. Mirror
 // of the operator's ociChartRef (aiworkload/blueprint.go): Fleet treats
 // helm.repo as the full chart path, so a namespace-style repo gets the chart
@@ -171,69 +141,14 @@ async function readAuthSecret(store: any, ref: ClientSecretRef): Promise<{ usern
   } catch { return null; }
 }
 
-// Create (or skip-if-exists) a basic-auth secret in a fleet workspace namespace for HelmOp chart pull auth.
-async function ensureFleetHelmAuthSecret(
-  store: any, fleetNamespace: string, secretName: string, username: string, password: string,
-): Promise<void> {
-  const base = `/k8s/clusters/local/api/v1/namespaces/${fleetNamespace}/secrets`;
-  const body = {
-    apiVersion: 'v1',
-    kind:       'Secret',
-    metadata:   { name: secretName, namespace: fleetNamespace },
-    type:       'kubernetes.io/basic-auth',
-    data:       { username: btoa(username), password: btoa(password) },
-  };
-  try {
-    await store.dispatch('rancher/request', { url: base, method: 'POST', data: body });
-  } catch (e: any) {
-    if (e?.code !== 409) {
-      console.warn('[SUSE-AI] FleetHelmOp: failed to create helm auth secret in', fleetNamespace, e);
-      return;
-    }
-    try {
-      await store.dispatch('rancher/request', { url: `${base}/${secretName}`, method: 'PUT', data: body });
-    } catch (putErr: any) {
-      console.warn('[SUSE-AI] FleetHelmOp: failed to update helm auth secret in', fleetNamespace, putErr);
-    }
-  }
-}
-
-async function upsertFleetHelmOp(store: any, fleetNamespace: string, name: string, spec: Record<string, any>): Promise<void> {
-  const baseUrl = `/k8s/clusters/local/apis/fleet.cattle.io/v1alpha1/namespaces/${fleetNamespace}/helmops`;
-  const body = {
-    apiVersion: 'fleet.cattle.io/v1alpha1',
-    kind:       'HelmOp',
-    metadata:   { name, namespace: fleetNamespace },
-    spec,
-  };
-
-  try {
-    const res = await store.dispatch('rancher/request', {
-      url:     `${baseUrl}/${name}`,
-      timeout: TIMEOUT_VALUES.CLUSTER,
-    });
-    const existing = res?.data || res;
-
-    await store.dispatch('rancher/request', {
-      url:    `${baseUrl}/${name}`,
-      method: 'PUT',
-      data:   { ...body, metadata: { ...body.metadata, resourceVersion: existing?.metadata?.resourceVersion } },
-      timeout: TIMEOUT_VALUES.MUTATION,
-    });
-  } catch {
-    await store.dispatch('rancher/request', {
-      url:    baseUrl,
-      method: 'POST',
-      data:   body,
-      timeout: TIMEOUT_VALUES.MUTATION,
-    });
-  }
-}
-
 // buildFleetBundleYAML produces the Fleet HelmOp manifest as a YAML string (used by GitOps path).
 export function buildFleetBundleYAML(params: {
   bundleName:       string;
-  // See FleetBundleParams.release — same rationale on the GitOps path.
+  // release is the user-facing Helm release name (the value the user picks
+  // in the wizard, defaulted to the chart name). Threaded separately from
+  // bundleName so chart sub-resources templated as `{{ .Release.Name }}-foo`
+  // don't blow past the K8s 63-char DNS-label limit when the bundle name is
+  // long.
   release:          string;
   chartName:        string;
   chartVersion:     string;
@@ -285,15 +200,17 @@ export function buildFleetBundleYAML(params: {
       // the 63-char DNS-label limit even when bundleName approaches its own
       // 63-char cap. Pre-decoupling, the longest sub-name in the
       // nvidia-blueprint-rag chart (`-etcd-headless`, 14 chars) tipped the
-      // overall name over 63. See createFleetBundle for the rationale.
+      // overall name over 63.
       releaseName: capReleaseName(params.release),
       values,
       // Disable Fleet's ${ } value templating: we resolve all values ourselves,
       // and upstream charts legitimately use ${ } (e.g. OTel ${env:MY_POD_IP}),
       // which Fleet would otherwise mis-parse as a template function.
       disablePreProcess: true,
-      // See createFleetBundle for the takeOwnership rationale — same
-      // "adopt operator-delivered pull secrets" need on the GitOps path.
+      // takeOwnership lets this chart's Helm install adopt resources the
+      // operator pre-delivered (ngc-secret, ngc-api, suse-ai-pull-combined).
+      // Many NIM-family charts template their own ngc-secret, and without it
+      // the install aborts with "invalid ownership metadata".
       takeOwnership: true,
     },
     targets,
@@ -338,148 +255,6 @@ export async function ensureAppCollectionPullSecrets(
   } catch (e) {
     console.warn('[SUSE-AI] AppCollection pull-secret resolution skipped:', e);
   }
-}
-
-// createFleetBundle creates Fleet HelmOp CR(s) which pull and deploy the external OCI Helm chart.
-// fleet-local workspace serves the management cluster; fleet-default serves downstream clusters.
-// When both are selected we create one HelmOp in each workspace.
-export async function createFleetBundle(store: any, params: FleetBundleParams): Promise<string> {
-  const localClusters      = params.targetClusterIds.filter(id => id === 'local');
-  const downstreamClusters = params.targetClusterIds.filter(id => id !== 'local');
-
-  const secretRef = await readClusterRepoClientSecret(store, params.chartRepo);
-  const pullCreds = secretRef ? await readAuthSecret(store, secretRef) : null;
-
-  if (!pullCreds && secretRef) {
-    console.warn('[SUSE-AI] FleetHelmOp: could not read auth secret', secretRef.name, '— chart pull auth will be skipped');
-  }
-
-  // Seed with any pre-created secrets passed by the caller (covers additional registries such as
-  // subchart image registries that differ from the parent chart's registry).
-  const pullSecretNames: string[] = [...(params.additionalPullSecretNames || [])];
-
-  // Create imagePullSecrets in the target namespace on each cluster (for container image pulls).
-  if (pullCreds) {
-    const registryHost = params.chartRepoUrl.replace(/^oci:\/\//, '').split('/')[0];
-    for (const clusterId of params.targetClusterIds) {
-      try {
-        const hostSlug   = registryHost.replace(/[^a-z0-9]/g, '-');
-        const secretName = await ensureRegistrySecretSimple(
-          store, clusterId, params.targetNamespace,
-          registryHost, hostSlug, pullCreds.username, pullCreds.password,
-        );
-        if (secretName && !pullSecretNames.includes(secretName)) pullSecretNames.push(secretName);
-      } catch (e) {
-        console.warn('[SUSE-AI] pull-secret creation failed for cluster', clusterId, e);
-      }
-    }
-  }
-
-  // SUSE-registry charts can bundle subcharts whose images come from
-  // AppCollection (e.g. litellm's postgresql at dp.apps.rancher.io). Wire those
-  // creds into the values too — they cannot be delivered via the ServiceAccount
-  // alone, since a chart that sets pod-spec imagePullSecrets makes Kubernetes
-  // ignore the SA's imagePullSecrets.
-  if (params.library === 'suse-ai') {
-    await ensureAppCollectionPullSecrets(store, params.targetNamespace, params.targetClusterIds, pullSecretNames);
-  }
-
-  // Create helm auth secrets in the fleet workspace namespaces so HelmOp can pull the chart.
-  if (pullCreds && secretRef) {
-    const fleetNamespaces = [
-      ...(localClusters.length > 0      ? ['fleet-local']   : []),
-      ...(downstreamClusters.length > 0 ? ['fleet-default'] : []),
-    ];
-    for (const ns of fleetNamespaces) {
-      await ensureFleetHelmAuthSecret(store, ns, secretRef.name, pullCreds.username, pullCreds.password);
-    }
-  }
-
-  const isOCI   = params.chartRepoUrl.startsWith('oci://');
-  const ociRepo = isOCI ? ociChartRef(params.chartRepoUrl, params.chartName) : params.chartRepoUrl;
-  const helmSpec: Record<string, any> = {
-    ...(isOCI ? {} : { chart: params.chartName }),
-    version:     params.chartVersion,
-    repo:        ociRepo,
-    // releaseName uses the user's `release` (not the Fleet bundleName) so
-    // chart sub-resources templated as `{{ .Release.Name }}-foo` fit under
-    // the 63-char DNS-label limit even when bundleName approaches its own
-    // 63-char cap. Pre-decoupling, the longest sub-name in the
-    // nvidia-blueprint-rag chart (`-etcd-headless`, 14 chars) tipped the
-    // overall name over 63 (release would be ~52 chars + 14 = 66, rejected).
-    // bundleName stays Fleet-unique; releaseName drives chart .Release.Name.
-    releaseName: capReleaseName(params.release),
-    values:      addPullSecretsToValues(JSON.parse(JSON.stringify(params.values)), pullSecretNames, params.library),
-    // Disable Fleet's ${ } value templating: we resolve all values ourselves,
-    // and upstream charts legitimately use ${ } (e.g. OTel ${env:MY_POD_IP}),
-    // which Fleet would otherwise mis-parse as a template function.
-    disablePreProcess: true,
-    // takeOwnership lets this chart's Helm install adopt resources the operator
-    // pre-delivered (ngc-secret, ngc-api, suse-ai-pull-combined via the
-    // pull-secret bundle). Many NVIDIA NIM-family charts template their own
-    // ngc-secret with `imagePullSecret.create: true` by default — without
-    // takeOwnership the install aborts with "Secret … cannot be imported into
-    // the current release: invalid ownership metadata" because the pull-secret
-    // bundle's Helm wrapper already stamped a different release-name. The
-    // alternative — setting `imagePullSecret.create: false` per-chart in
-    // values — pushes that concern onto every user, every install.
-    takeOwnership: true,
-  };
-
-  // defaultNamespace (not namespace): targets the release namespace without
-  // forcing every resource into it. Fleet's strict `namespace` field rejects
-  // any cluster-scoped resource (ClusterRole, CRD, webhook), which breaks
-  // operator/CRD-bearing charts.
-  const baseSpec: Record<string, any> = { defaultNamespace: params.targetNamespace, helm: helmSpec };
-  if (pullCreds && secretRef) {
-    baseSpec.helmSecretName = secretRef.name;
-  }
-
-  // Defensive final override: regardless of how values were assembled above,
-  // ensure NVIDIA charts NEVER receive `imagePullSecret.create: true` or
-  // `ngcApiSecret.create: true`. This is what protects the operator's
-  // pre-delivered ngc-secret / ngc-api from being overwritten by the
-  // chart's template (the `password: ""` defaults) under takeOwnership.
-  // Done late so it covers every code path that might have repopulated the
-  // values map. Mutates helmSpec.values in place.
-  if (params.library === 'nvidia' && helmSpec.values && typeof helmSpec.values === 'object') {
-    disableNvidiaChartSecrets(helmSpec.values, 'nvidia');
-    // Reference the operator-delivered ngc-secret in the pull-secret value shapes
-    // NVIDIA charts read, so team-repo NIM pods stop pulling with the hardcoded
-    // nvcrimagepullsecret (which nothing creates) and use ngc-secret instead.
-    injectNvidiaPullSecretRefs(helmSpec.values, 'nvidia', params.chartName);
-  }
-  adaptPullSecretShapeForChart(params.chartName, helmSpec.values);
-
-  if (localClusters.length > 0) {
-    await upsertFleetHelmOp(store, 'fleet-local', params.bundleName, {
-      ...baseSpec,
-      targets: [{ clusterName: 'local' }],
-    });
-  }
-
-  if (downstreamClusters.length > 0) {
-    await upsertFleetHelmOp(store, 'fleet-default', params.bundleName, {
-      ...baseSpec,
-      targets: downstreamClusters.map(id => ({
-        clusterSelector: { matchLabels: { 'management.cattle.io/cluster-name': id } },
-      })),
-    });
-  }
-
-  return params.bundleName;
-}
-
-function addPullSecretsToValues(values: Record<string, any>, names: string[], library?: 'suse-ai' | 'nvidia'): Record<string, any> {
-  const effective = withCombinedPullSecret(names, library);
-  // Only suse-ai charts receive operator-managed pod-spec imagePullSecrets here.
-  // NVIDIA is handled by injectNvidiaPullSecretRefs; custom repos are out of the
-  // operator-managed pull-secret machinery (chart pull auth via helmSecretName).
-  if (effective.length === 0 || library !== 'suse-ai') return values;
-  // A shallow copy is enough: the merge assigns fresh lists and a fresh global.
-  const merged = { ...values };
-  mergeImagePullSecrets(merged, effective);
-  return merged;
 }
 
 // disableNvidiaChartSecrets flips the `create` flag on the conventional NVIDIA
@@ -529,8 +304,8 @@ function isPlainObject(v: any): v is Record<string, any> {
 // It writes OPERATOR_NVIDIA_PULL_SECRET into the three value paths NVIDIA
 // charts use for pod image pulls, so team-repo NIM charts (which default to a
 // hardcoded `nvcrimagepullsecret` that nothing creates) instead reference the
-// operator-delivered secret. The operator applies this on the Blueprint path;
-// this copy applies it on the UI-owned App/Fleet path.
+// operator-delivered secret. The operator applies this to Blueprint and
+// FleetBundle workloads; this copy covers the UI-owned Helm and GitOps paths.
 //
 // KEEP IN SYNC with the Go copy — the merge rules below mirror it exactly:
 //   - path absent or null    → create with [ngc-secret]
