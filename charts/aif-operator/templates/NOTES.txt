@@ -17,3 +17,13 @@ Kustomize overlays and dependsOn overrides without permission to update Blueprin
 Kubernetes 1.30 or later serves it. For an offline render (helm template, Argo CD),
 pass --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy.
 {{- end }}
+
+{{- if and (dig "enabled" true (.Values.clusterOwnershipPolicy | default dict)) (not (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy")) }}
+
+WARNING: the cluster-ownership ValidatingAdmissionPolicies were not rendered:
+the target does not report admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy.
+AIWorkload and Blueprint writes that bypass the operator API (kubectl, GitOps)
+can then deploy to clusters the user does not own. Kubernetes 1.30 or later
+serves it. For an offline render (helm template, Argo CD), pass
+--api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy.
+{{- end }}

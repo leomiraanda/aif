@@ -202,6 +202,20 @@ advancedCustomizationPolicy:
   # (Kubernetes 1.30+). Disable it only if another control enforces the rule.
   enabled: true
 
+clusterOwnershipPolicy:
+  # Ships two ValidatingAdmissionPolicies that apply the AI Factory API's
+  # Cluster Owner rule to writes made directly against Kubernetes (kubectl,
+  # GitOps, Rancher's API): creating, changing or deleting an AIWorkload
+  # requires update on clusters.management.cattle.io for every target cluster,
+  # and changing a Blueprint directly requires update on all clusters (editors
+  # keep editing Blueprints through the UI and API). Rendered only on clusters
+  # that serve admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy
+  # (Kubernetes 1.30+). Disable it only if another control enforces the rule.
+  enabled: true
+  # Binding actions for both policies: [Deny] enforces; [Warn, Audit] reports
+  # would-be denials without blocking (to observe on upgrade first).
+  validationActions: [Deny]
+
 # UI extension auto-install — creates an InstallAIExtension CR when the operator is deployed.
 # Set aiExtension.enabled=false to skip extension installation.
 aiExtension:

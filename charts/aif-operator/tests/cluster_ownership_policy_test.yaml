@@ -1,0 +1,278 @@
+suite: cluster-ownership ValidatingAdmissionPolicies
+templates:
+  - templates/cluster-ownership-policy.yaml
+  - templates/NOTES.txt
+chart:
+  version: 9.9.9
+  appVersion: 9.9.9
+release:
+  name: my-release
+  namespace: aif-operator
+tests:
+  - it: renders a workload policy and a Blueprint policy, each with a Deny binding
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: &vap
+      apiVersions:
+        - admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
+    asserts:
+      - hasDocuments:
+          count: 4
+      - containsDocument:
+          kind: ValidatingAdmissionPolicy
+          apiVersion: admissionregistration.k8s.io/v1
+          name: aif-operator-cluster-ownership
+        documentIndex: 0
+      - containsDocument:
+          kind: ValidatingAdmissionPolicyBinding
+          apiVersion: admissionregistration.k8s.io/v1
+          name: aif-operator-cluster-ownership
+        documentIndex: 1
+      - containsDocument:
+          kind: ValidatingAdmissionPolicy
+          apiVersion: admissionregistration.k8s.io/v1
+          name: aif-operator-blueprint-writes
+        documentIndex: 2
+      - containsDocument:
+          kind: ValidatingAdmissionPolicyBinding
+          apiVersion: admissionregistration.k8s.io/v1
+          name: aif-operator-blueprint-writes
+        documentIndex: 3
+      - notExists:
+          path: metadata.namespace
+      - equal:
+          path: metadata.labels["app.kubernetes.io/instance"]
+          value: my-release
+
+  - it: binds the workload policy with Deny by default
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: spec
+          value:
+            policyName: aif-operator-cluster-ownership
+            validationActions: [Deny]
+
+  - it: binds the Blueprint policy with Deny by default
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    documentIndex: 3
+    asserts:
+      - equal:
+          path: spec
+          value:
+            policyName: aif-operator-blueprint-writes
+            validationActions: [Deny]
+
+  - it: passes validationActions through to both bindings
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    set:
+      clusterOwnershipPolicy.validationActions: [Warn, Audit]
+    asserts:
+      - equal:
+          path: spec.validationActions
+          value: [Warn, Audit]
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value: [Warn, Audit]
+        documentIndex: 3
+
+  # --- Workload policy
+
+  - it: checks AIWorkload create, update and delete, and fails closed
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
+      - equal:
+          path: spec.matchConstraints.resourceRules
+          value:
+            - apiGroups: ["ai-factory.suse.com"]
+              apiVersions: ["v1alpha1"]
+              operations: ["CREATE", "UPDATE", "DELETE"]
+              resources: ["aiworkloads"]
+
+  - it: exempts this release's operator and the Kubernetes control plane from the workload policy
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    documentIndex: 0
+    release:
+      namespace: other-ns
+    set:
+      fullnameOverride: custom
+    asserts:
+      - equal:
+          path: metadata.name
+          value: custom-cluster-ownership
+      - equal:
+          path: spec.matchConditions[0]
+          value:
+            name: not-operator
+            expression: "request.userInfo.username != 'system:serviceaccount:other-ns:custom'"
+      - equal:
+          path: spec.matchConditions[1].name
+          value: not-control-plane
+      - matchRegex:
+          path: spec.matchConditions[1].expression
+          pattern: "system:serviceaccount:kube-system:"
+
+  - it: treats no targets or an empty target as the local cluster
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.variables[1].name
+          value: newTargets
+      - matchRegex:
+          path: spec.variables[1].expression
+          pattern: "\\['local'\\]"
+      - matchRegex:
+          path: spec.variables[1].expression
+          pattern: "c == '' \\? 'local' : c"
+      - equal:
+          path: spec.variables[3].name
+          value: oldTargets
+
+  - it: requires update on every old and new target cluster
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.variables[4].name
+          value: targets
+      - matchRegex:
+          path: spec.variables[4].expression
+          pattern: "variables.newTargets"
+      - matchRegex:
+          path: spec.variables[4].expression
+          pattern: "variables.oldTargets"
+      - equal:
+          path: spec.variables[5].name
+          value: denied
+      - matchRegex:
+          path: spec.variables[5].expression
+          pattern: "^variables.targets.filter\\(c,"
+      - matchRegex:
+          path: spec.variables[5].expression
+          pattern: "authorizer.group\\('management.cattle.io'\\).resource\\('clusters'\\).name\\(c\\).check\\('update'\\).allowed\\(\\)"
+      - equal:
+          path: spec.validations[0].expression
+          value: "size(variables.denied) == 0"
+      - equal:
+          path: spec.validations[0].reason
+          value: Forbidden
+
+  # The API server evaluates messageExpression without the authorizer, so a
+  # message that reads variables.denied fails and falls back to "failed
+  # expression: ..." (verified live). The message reads variables.targets.
+  - it: builds the denial message from the targets, not from the authorizer result
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    documentIndex: 0
+    asserts:
+      - matchRegex:
+          path: spec.validations[0].messageExpression
+          pattern: "Cluster Owner"
+      - matchRegex:
+          path: spec.validations[0].messageExpression
+          pattern: "variables.targets.join\\(', '\\)"
+      - notMatchRegex:
+          path: spec.validations[0].messageExpression
+          pattern: "variables.denied"
+
+  # --- Blueprint policy
+
+  # Creating a Blueprint (or a new version) changes no running workload, so it
+  # isn't checked; changing or deleting an existing version is.
+  - it: checks Blueprint update and delete only, and fails closed
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
+      - equal:
+          path: spec.matchConstraints.resourceRules
+          value:
+            - apiGroups: ["ai-factory.suse.com"]
+              apiVersions: ["v1alpha1"]
+              operations: ["UPDATE", "DELETE"]
+              resources: ["blueprints"]
+
+  - it: exempts the operator, Fleet's local agent and the control plane from the Blueprint policy
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: spec.matchConditions[0]
+          value:
+            name: not-operator
+            expression: "request.userInfo.username != 'system:serviceaccount:aif-operator:aif-operator'"
+      - equal:
+          path: spec.matchConditions[1].name
+          value: not-control-plane
+      - equal:
+          path: spec.matchConditions[2]
+          value:
+            name: not-fleet-local-agent
+            expression: "request.userInfo.username != 'system:serviceaccount:cattle-fleet-local-system:fleet-agent'"
+
+  - it: requires update on all clusters (no cluster name) for direct Blueprint writes
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: spec.validations[0].expression
+          value: "authorizer.group('management.cattle.io').resource('clusters').check('update').allowed()"
+      - equal:
+          path: spec.validations[0].reason
+          value: Forbidden
+
+  # --- Rendering guards
+
+  - it: is not rendered when disabled
+    template: templates/cluster-ownership-policy.yaml
+    capabilities: *vap
+    set:
+      clusterOwnershipPolicy.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: is not rendered when the cluster lacks ValidatingAdmissionPolicy v1
+    template: templates/cluster-ownership-policy.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: NOTES warn when enabled but the API is missing
+    template: templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: "WARNING: the cluster-ownership ValidatingAdmissionPolicies were not rendered"
+
+  - it: NOTES do not warn when the policies are rendered
+    template: templates/NOTES.txt
+    capabilities: *vap
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "cluster-ownership"
+
+  - it: NOTES do not warn when the policies are disabled
+    template: templates/NOTES.txt
+    set:
+      clusterOwnershipPolicy.enabled: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "cluster-ownership"

@@ -1,0 +1,129 @@
+{{- /*
+Applies the AI Factory API's Cluster Owner rule to writes that bypass the API
+(kubectl, GitOps, Rancher's own API). The API authorizes users with the same
+CRD permissions it writes with, so anyone who may use the API may also write
+the CRDs directly; these policies close that path. See
+docs/superpowers/plans/2026-12-03-aif-decouple-step4.md, section 4.
+
+Workload policy: creating, changing or deleting an AIWorkload requires update
+on clusters.management.cattle.io/<id> for every target cluster (old and new on
+update), as operator/internal/api/targets.go does. No targets, or an empty
+target, mean the local cluster (v1alpha1.EffectiveTargetClusters).
+
+Blueprint policy: changing or deleting an existing Blueprint requires update
+on all clusters (no cluster name). A policy cannot see the workloads that use
+a Blueprint, so the API's per-workload check cannot be repeated here. Creating
+a Blueprint or a new version changes no running workload and is not checked;
+the editor role grants only create, so this is defense in depth against roles
+that grant update or delete on blueprints to non-admins.
+
+Exempt: this release's operator (the API authorized its writes already), the
+Kubernetes control plane (non-ServiceAccount "system:" users and kube-system
+ServiceAccounts; without this, deleting a namespace that holds AIWorkloads is
+refused and the namespace sticks in Terminating), and, for Blueprints, Fleet's
+local agent (catalog Blueprints; the fleet-local workspace is admin-only).
+
+failurePolicy Fail: every field read is guarded; failing open would reopen the
+bypass this closes.
+*/}}
+{{- $policy := .Values.clusterOwnershipPolicy | default dict }}
+{{- if and (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") (dig "enabled" true $policy) }}
+{{- $operator := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "aif-operator.fullname" .) }}
+{{- $controlPlane := "!(request.userInfo.username.startsWith('system:') && !request.userInfo.username.startsWith('system:serviceaccount:')) && !request.userInfo.username.startsWith('system:serviceaccount:kube-system:')" }}
+{{- $actions := dig "validationActions" (list "Deny") $policy }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ include "aif-operator.fullname" . }}-cluster-ownership
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["ai-factory.suse.com"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["aiworkloads"]
+  matchConditions:
+    - name: not-operator
+      expression: "request.userInfo.username != '{{ $operator }}'"
+    - name: not-control-plane
+      expression: "{{ $controlPlane }}"
+  variables:
+    # object is null on DELETE; oldObject is null on CREATE.
+    - name: newRaw
+      expression: "request.operation == 'DELETE' ? [] : object.?spec.?targetClusters.orValue([])"
+    - name: newTargets
+      expression: >-
+        request.operation == 'DELETE' ? [] :
+        (size(variables.newRaw) == 0 ? ['local'] : variables.newRaw.map(c, c == '' ? 'local' : c))
+    - name: oldRaw
+      expression: "request.operation == 'CREATE' ? [] : oldObject.?spec.?targetClusters.orValue([])"
+    - name: oldTargets
+      expression: >-
+        request.operation == 'CREATE' ? [] :
+        (size(variables.oldRaw) == 0 ? ['local'] : variables.oldRaw.map(c, c == '' ? 'local' : c))
+    # Old and new targets, each once: an update redeploys to clusters it keeps
+    # or adds and undeploys from clusters it removes. (The CRD makes
+    # targetClusters a set, so a single list has no duplicates.)
+    - name: targets
+      expression: "variables.newTargets + variables.oldTargets.filter(c, !(c in variables.newTargets))"
+    - name: denied
+      expression: >-
+        variables.targets.filter(c,
+        !authorizer.group('management.cattle.io').resource('clusters').name(c).check('update').allowed())
+  validations:
+    - expression: "size(variables.denied) == 0"
+      # The API server evaluates messageExpression without the authorizer, so
+      # the message cannot read variables.denied (it would fall back to
+      # "failed expression: ..."); it names every target instead.
+      messageExpression: "'Changing this AI workload requires Cluster Owner on each of its target clusters: ' + variables.targets.join(', ')"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ include "aif-operator.fullname" . }}-cluster-ownership
+spec:
+  policyName: {{ include "aif-operator.fullname" . }}-cluster-ownership
+  validationActions: {{ toJson $actions }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ include "aif-operator.fullname" . }}-blueprint-writes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["ai-factory.suse.com"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE", "DELETE"]
+        resources: ["blueprints"]
+  matchConditions:
+    - name: not-operator
+      expression: "request.userInfo.username != '{{ $operator }}'"
+    - name: not-control-plane
+      expression: "{{ $controlPlane }}"
+    - name: not-fleet-local-agent
+      expression: "request.userInfo.username != 'system:serviceaccount:cattle-fleet-local-system:fleet-agent'"
+  validations:
+    - expression: "authorizer.group('management.cattle.io').resource('clusters').check('update').allowed()"
+      message: Changing or deleting an existing Blueprint requires permission to manage all clusters; save a new version instead
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    {{- include "aif-operator.labels" . | nindent 4 }}
+  name: {{ include "aif-operator.fullname" . }}-blueprint-writes
+spec:
+  policyName: {{ include "aif-operator.fullname" . }}-blueprint-writes
+  validationActions: {{ toJson $actions }}
+{{- end }}

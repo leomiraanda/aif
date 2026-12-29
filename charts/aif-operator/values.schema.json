@@ -270,6 +270,24 @@
         }
       }
     },
+    "clusterOwnershipPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Ship ValidatingAdmissionPolicies applying the Cluster Owner rule to AIWorkload writes (update on every target cluster) and Blueprint writes (update on all clusters) that bypass the AI Factory API. Rendered only when the cluster serves admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy."
+        },
+        "validationActions": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["Deny", "Warn", "Audit"] },
+          "minItems": 1,
+          "uniqueItems": true,
+          "default": ["Deny"],
+          "description": "Binding actions for both policies. [Deny] enforces; [Warn, Audit] reports would-be denials without blocking."
+        }
+      }
+    },
     "aiExtension": {
       "type": "object",
       "properties": {
