@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	aiplatformv1alpha1 "github.com/SUSE/aif-operator/api/v1alpha1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
@@ -525,5 +526,136 @@ func TestUpdateBlueprint_ChecksOnlyWorkloadsUsingIt(t *testing.T) {
 	}
 	if len(targets.calls) != 1 || !slices.Equal(targets.calls[0], []string{"c-other"}) {
 		t.Fatalf("expected one check of [c-other], got %v", targets.calls)
+	}
+}
+
+// Adding a version to a Blueprint family: non-admins may add versions only to
+// families whose every version they created through the API; bundled, partner
+// and catalog versions (and older custom ones) record no creator, so they stay
+// admin-only. "Admin" means allowed to update blueprints.
+func blueprintVersionMux(t *testing.T, admin bool, objs ...client.Object) (http.Handler, client.Client) {
+	t.Helper()
+	c := fake.NewClientBuilder().WithScheme(newBlueprintScheme(t)).WithObjects(objs...).Build()
+	decide := func(sar *authorizationv1.SubjectAccessReview) (bool, error) {
+		if ra := sar.Spec.ResourceAttributes; ra != nil && ra.Resource == "blueprints" && ra.Verb == "update" {
+			return admin, nil
+		}
+		return true, nil
+	}
+	a := NewAuthorizer(sarClient(nil, decide), DefaultRules(testNS))
+	h := NewBlueprintHandler(c)
+	h.targets = allowAllTargets{}
+	h.Register(a)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.ServeHTTP(w, withUser(r, testUser)) }), c
+}
+
+func familyVersion(name, family, version, createdBy string, labels map[string]string) *aiplatformv1alpha1.Blueprint {
+	bp := &aiplatformv1alpha1.Blueprint{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{
+		aiplatformv1alpha1.BlueprintNameLabel:    family,
+		aiplatformv1alpha1.BlueprintVersionLabel: version,
+	}}}
+	for k, v := range labels {
+		bp.Labels[k] = v
+	}
+	if createdBy != "" {
+		bp.Annotations = map[string]string{aiplatformv1alpha1.BlueprintCreatedByAnnotation: createdBy}
+	}
+	return bp
+}
+
+func newVersionBody(family, version string) string {
+	return `{"blueprintName":"` + family + `","spec":{"displayName":"Acme","version":"` + version +
+		`","components":[{"chartRepo":"suse-ai","chartName":"ollama","chartVersion":"1.0.0"}]}}`
+}
+
+func TestCreateBlueprint_RecordsCreator(t *testing.T) {
+	h, c := blueprintVersionMux(t, false)
+
+	w := doJSON(h, http.MethodPost, "/api/v1/blueprints", json.RawMessage(newVersionBody("", "1.0.0")))
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("want 201, got %d: %s", w.Code, w.Body.String())
+	}
+	var got aiplatformv1alpha1.Blueprint
+	_ = c.Get(context.Background(), client.ObjectKey{Name: "acme-1-0-0"}, &got)
+	if got.Annotations[aiplatformv1alpha1.BlueprintCreatedByAnnotation] != testUser.Name {
+		t.Fatalf("want created-by %q, got annotations %v", testUser.Name, got.Annotations)
+	}
+}
+
+func TestCreateBlueprint_RecordedCreatorCannotBeForged(t *testing.T) {
+	h, c := blueprintVersionMux(t, false)
+	body := `{"spec":{"displayName":"Acme","version":"1.0.0","components":[{"chartRepo":"suse-ai","chartName":"ollama","chartVersion":"1.0.0"}]},` +
+		`"metadata":{"annotations":{"ai-factory.suse.com/created-by":"someone-else"}}}`
+
+	w := doJSON(h, http.MethodPost, "/api/v1/blueprints", json.RawMessage(body))
+
+	if w.Code == http.StatusCreated {
+		var got aiplatformv1alpha1.Blueprint
+		_ = c.Get(context.Background(), client.ObjectKey{Name: "acme-1-0-0"}, &got)
+		if got.Annotations[aiplatformv1alpha1.BlueprintCreatedByAnnotation] != testUser.Name {
+			t.Fatalf("created-by must come from the caller, got %v", got.Annotations)
+		}
+	}
+}
+
+func TestCreateBlueprint_NonAdminAddsVersionToOwnFamily(t *testing.T) {
+	h, _ := blueprintVersionMux(t, false, familyVersion("acme-1-0-0", "acme", "1.0.0", testUser.Name, nil))
+
+	w := doJSON(h, http.MethodPost, "/api/v1/blueprints", json.RawMessage(newVersionBody("acme", "2.0.0")))
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("want 201, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestCreateBlueprint_NonAdminCannotAddVersionToProtectedFamily(t *testing.T) {
+	cases := map[string]*aiplatformv1alpha1.Blueprint{
+		"another user's":             familyVersion("acme-1-0-0", "acme", "1.0.0", "u-other", nil),
+		"bundled":                    familyVersion("acme-1-0-0", "acme", "1.0.0", "", map[string]string{aiplatformv1alpha1.BlueprintSourceLabel: aiplatformv1alpha1.BlueprintSourceBundled}),
+		"partner/catalog":            familyVersion("acme-1-0-0", "acme", "1.0.0", "", map[string]string{"app.kubernetes.io/managed-by": "Helm"}),
+		"older, no creator recorded": familyVersion("acme-1-0-0", "acme", "1.0.0", "", nil),
+	}
+	for name, existing := range cases {
+		t.Run(name, func(t *testing.T) {
+			h, c := blueprintVersionMux(t, false, existing)
+
+			w := doJSON(h, http.MethodPost, "/api/v1/blueprints", json.RawMessage(newVersionBody("acme", "2.0.0")))
+
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "acme") {
+				t.Fatalf("want 403 naming the family, got %d: %s", w.Code, w.Body.String())
+			}
+			if err := c.Get(context.Background(), client.ObjectKey{Name: "acme-2-0-0"}, &aiplatformv1alpha1.Blueprint{}); err == nil {
+				t.Fatal("the new version must not be stored")
+			}
+		})
+	}
+}
+
+func TestCreateBlueprint_NonAdminCannotAddVersionWhenAnyVersionIsNotTheirs(t *testing.T) {
+	h, _ := blueprintVersionMux(t, false,
+		familyVersion("acme-1-0-0", "acme", "1.0.0", testUser.Name, nil),
+		familyVersion("acme-1-1-0", "acme", "1.1.0", "u-other", nil))
+
+	w := doJSON(h, http.MethodPost, "/api/v1/blueprints", json.RawMessage(newVersionBody("acme", "2.0.0")))
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("want 403, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestCreateBlueprint_AdminAddsVersionToAnyFamily(t *testing.T) {
+	h, c := blueprintVersionMux(t, true, familyVersion("acme-1-0-0", "acme", "1.0.0", "",
+		map[string]string{aiplatformv1alpha1.BlueprintSourceLabel: aiplatformv1alpha1.BlueprintSourceBundled}))
+
+	w := doJSON(h, http.MethodPost, "/api/v1/blueprints", json.RawMessage(newVersionBody("acme", "2.0.0")))
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("want 201, got %d: %s", w.Code, w.Body.String())
+	}
+	var got aiplatformv1alpha1.Blueprint
+	_ = c.Get(context.Background(), client.ObjectKey{Name: "acme-2-0-0"}, &got)
+	if got.Annotations[aiplatformv1alpha1.BlueprintCreatedByAnnotation] != testUser.Name {
+		t.Fatalf("admins' versions record their creator too, got %v", got.Annotations)
 	}
 }

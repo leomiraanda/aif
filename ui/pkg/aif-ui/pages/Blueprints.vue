@@ -334,7 +334,7 @@ import { Banner } from '@components/Banner';
 import { Checkbox } from '@components/Form/Checkbox';
 import ActionMenuShell from '@shell/components/ActionMenuShell';
 import AppModal from '@shell/components/AppModal';
-import { hasAifVerb } from '../utils/access';
+import { currentUserId, hasAifVerb } from '../utils/access';
 import {
   listBlueprints, deleteBlueprint, updateBlueprintDeprecated, groupBlueprintsByFamily, latestVersion, sourceFor,
 } from '../utils/blueprint-api';
@@ -387,6 +387,9 @@ export default defineComponent({
     const canCreateBlueprint  = ref(false);
     const canUpdateBlueprint  = ref(false);
     const canDeleteBlueprint  = ref(false);
+    // Rancher user ID of the logged-in user, to tell which Blueprint families
+    // they created (null until known, or when Rancher can't be asked).
+    const currentUser = ref<string | null>(null);
     const canInstallBlueprint = ref(false);
 
     // ── Helpers ────────────────────────────────────────────────────────────────
@@ -760,17 +763,26 @@ export default defineComponent({
       canInstallBlueprint.value = hasAifVerb(vm.$store, 'aiworkloads', 'POST');
     }
 
+    function createdAllVersions(versions: Blueprint[]): boolean {
+      const me = currentUser.value;
+
+      return !!me && versions.length > 0 &&
+        versions.every((v) => v.metadata?.annotations?.['ai-factory.suse.com/created-by'] === me);
+    }
+
     // ── Three-dot tile menu ────────────────────────────────────────────────────
     function tileActions(family: string, versions: Blueprint[]): any[] {
       const actions: any[] = [];
 
-      // Copy and Edit both save a new Blueprint (Edit saves a new version), so
-      // both need create.
+      // Copy starts a new family, so it needs create. Edit saves a new version
+      // of this family: besides create, non-admins may only add versions to
+      // families whose every version they created (the operator enforces the
+      // same), so bundled, partner and catalog families stay admin-only.
       if (canCreateBlueprint.value) {
-        actions.push(
-          { action: 'copy', label: 'Copy', enabled: true },
-          { action: 'edit', label: 'Edit', enabled: true },
-        );
+        actions.push({ action: 'copy', label: 'Copy', enabled: true });
+        if (canUpdateBlueprint.value || createdAllVersions(versions)) {
+          actions.push({ action: 'edit', label: 'Edit', enabled: true });
+        }
       }
       if (canUpdateBlueprint.value) {
         actions.push({ action: 'deprecate', label: isSelectedDeprecated(family, versions) ? 'Undeprecate' : 'Deprecate', enabled: true });
@@ -830,6 +842,9 @@ export default defineComponent({
     onMounted(() => {
       refresh();
       checkPermissions();
+      void currentUserId(vm.$store).then((id) => {
+        currentUser.value = id;
+      });
       pollTimer = setInterval(silentRefresh, 10_000);
       window.addEventListener('keydown', handleKeydown);
     });

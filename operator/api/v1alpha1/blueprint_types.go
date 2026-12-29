@@ -31,6 +31,13 @@ const (
 	BlueprintSourceLabel   = "ai-factory.suse.com/source"
 	BlueprintSourceBundled = "bundled"
 
+	// BlueprintCreatedByAnnotation records the Rancher user ID that created a
+	// Blueprint version through the AI Factory API (always set by the operator
+	// from the authenticated caller, never from the request). Versions without
+	// it (bundled, partner, catalog, or created before it existed) belong to no
+	// user, so only admins may add versions to their family.
+	BlueprintCreatedByAnnotation = "ai-factory.suse.com/created-by"
+
 	// BlueprintCatalogLabel records which catalog a Blueprint belongs to.
 	// Bundled blueprints carry BlueprintCatalogDefault; git-sourced blueprints
 	// are grouped by their catalog name.

@@ -17,9 +17,11 @@ limitations under the License.
 package api
 
 import (
+	"context"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -232,6 +234,9 @@ func writeBlueprintWithCRDGuard(bp *aiplatformv1alpha1.Blueprint, write func(obj
 type BlueprintHandler struct {
 	client  client.Client
 	targets ClusterTargetChecker
+	// authz is set by Register; it decides who may add versions to a family
+	// someone else created (see mayAddVersion).
+	authz *Authorizer
 }
 
 // NewBlueprintHandler constructs a BlueprintHandler.
@@ -241,6 +246,7 @@ func NewBlueprintHandler(c client.Client) *BlueprintHandler {
 
 // Register wires the handler's routes onto the mux.
 func (h *BlueprintHandler) Register(a *Authorizer) {
+	h.authz = a
 	a.HandleFunc("GET /api/v1/blueprints", h.listBlueprints)
 	a.HandleFunc("POST /api/v1/blueprints", h.createBlueprint)
 	a.HandleFunc("GET /api/v1/blueprints/{name}", h.getBlueprint)
@@ -319,6 +325,24 @@ func (h *BlueprintHandler) createBlueprint(w http.ResponseWriter, r *http.Reques
 	}
 	crName := naming.BlueprintCRName(family, body.Spec.Version)
 
+	u, ok := UserFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, &APIError{Code: ErrCodeUnauthorized, Message: "authentication required"})
+		return
+	}
+	allowed, err := h.mayAddVersion(r.Context(), u.GetName(), family)
+	if err != nil {
+		log.Printf("api: blueprint family check failed for %q: %v", family, err)
+		writeError(w, http.StatusInternalServerError, &APIError{Code: ErrCodeInternal, Message: "authorization check failed"})
+		return
+	}
+	if !allowed {
+		writeError(w, http.StatusForbidden, fmt.Errorf(
+			"%w: you can only add versions to Blueprints you created; %q was created by another user or ships with the product or a catalog. "+
+				"Ask an AI Factory admin, or use Copy to start your own Blueprint", ErrForbidden, family))
+		return
+	}
+
 	bp := &aiplatformv1alpha1.Blueprint{}
 	bp.APIVersion = "ai-factory.suse.com/v1alpha1"
 	bp.Kind = "Blueprint"
@@ -327,9 +351,11 @@ func (h *BlueprintHandler) createBlueprint(w http.ResponseWriter, r *http.Reques
 		aiplatformv1alpha1.BlueprintNameLabel:    family,
 		aiplatformv1alpha1.BlueprintVersionLabel: body.Spec.Version,
 	}
+	// Always the authenticated caller, never the request body.
+	bp.Annotations = map[string]string{aiplatformv1alpha1.BlueprintCreatedByAnnotation: u.GetName()}
 	bp.Spec = body.Spec
 
-	err := writeBlueprintWithCRDGuard(bp, func(obj *aiplatformv1alpha1.Blueprint, dryRun bool) error {
+	err = writeBlueprintWithCRDGuard(bp, func(obj *aiplatformv1alpha1.Blueprint, dryRun bool) error {
 		if dryRun {
 			return h.client.Create(r.Context(), obj, client.DryRunAll)
 		}
@@ -414,6 +440,36 @@ func slugifyBlueprintName(name string) string {
 	s = nonAlphanumRE.ReplaceAllString(s, "-")
 	s = strings.Trim(s, "-")
 	return s
+}
+
+// mayAddVersion reports whether caller may create a version in family. A new
+// family is open to anyone allowed to create Blueprints. Adding to an existing
+// family needs every existing version to have been created by caller through
+// this API, or permission to update Blueprints (admins). Bundled, partner and
+// catalog versions record no creator, so only admins add versions to them:
+// otherwise an editor's version could become the newest one others install.
+func (h *BlueprintHandler) mayAddVersion(ctx context.Context, caller, family string) (bool, error) {
+	var existing aiplatformv1alpha1.BlueprintList
+	if err := h.client.List(ctx, &existing, client.MatchingLabels{aiplatformv1alpha1.BlueprintNameLabel: family}); err != nil {
+		return false, err
+	}
+	if len(existing.Items) == 0 {
+		return true, nil
+	}
+	ownsAll := true
+	for i := range existing.Items {
+		if existing.Items[i].Annotations[aiplatformv1alpha1.BlueprintCreatedByAnnotation] != caller {
+			ownsAll = false
+			break
+		}
+	}
+	if ownsAll {
+		return true, nil
+	}
+	if h.authz == nil {
+		return false, nil
+	}
+	return h.authz.Can(ctx, verbUpdate, resourceBlueprints)
 }
 
 type blueprintUpdateBody struct {

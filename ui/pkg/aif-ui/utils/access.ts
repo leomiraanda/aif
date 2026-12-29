@@ -1,5 +1,5 @@
 import { isAdminUser } from '@shell/store/type-map';
-import type { RancherStore } from '../types/rancher-types';
+import type { Dispatchable, RancherStore } from '../types/rancher-types';
 
 export const LOCAL_CLUSTER = 'local';
 export const CRTB_TYPE    = 'management.cattle.io.clusterroletemplatebinding';
@@ -45,6 +45,39 @@ export function hasAifVerb(
   } catch {
     return false;
   }
+}
+
+let currentUserIdPromise: Promise<string | null> | null = null;
+
+/**
+ * The logged-in user's Rancher user ID (e.g. "u-abc"), from Rancher's "me"
+ * user. The operator records this ID on the Blueprint versions a user creates
+ * (ai-factory.suse.com/created-by); the shell's login principal is a different
+ * value for external auth providers, so it can't be compared directly.
+ * Resolves to null when Rancher can't be asked, so callers fail closed.
+ * Asked once per page load.
+ */
+export function currentUserId(store: Dispatchable): Promise<string | null> {
+  if (!currentUserIdPromise) {
+    currentUserIdPromise = (async() => {
+      try {
+        const resp: any = await store.dispatch('rancher/request', { url: '/v3/users?me=true' });
+        const body = resp?.data && !Array.isArray(resp.data) ? resp.data : resp;
+        const id = body?.data?.[0]?.id;
+
+        return typeof id === 'string' && id ? id : null;
+      } catch {
+        return null;
+      }
+    })();
+  }
+
+  return currentUserIdPromise;
+}
+
+/** Test hook: forget the cached user ID. */
+export function resetCurrentUserIdCache(): void {
+  currentUserIdPromise = null;
 }
 
 // Same 30s limit the Rancher shell uses when it waits for managementReady.

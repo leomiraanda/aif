@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isAdminUser } from '@shell/store/type-map';
 import {
-  canAccessExtension, invalidateAccessCache, ManagementNotReadyError, MANAGEMENT_READY_TIMEOUT_MS, hasAifVerb
+  canAccessExtension, invalidateAccessCache, ManagementNotReadyError, MANAGEMENT_READY_TIMEOUT_MS, hasAifVerb,
+  currentUserId, resetCurrentUserIdCache,
 } from '../access';
 import type { RancherStore } from '../../types/rancher-types';
 
@@ -270,5 +271,34 @@ describe('hasAifVerb', () => {
     });
 
     expect(hasAifVerb(store, 'settings', 'GET')).toBe(false);
+  });
+});
+
+
+// The operator records the Rancher user ID that created a Blueprint version;
+// the UI needs the same ID (the login principal differs for external auth).
+describe('currentUserId', () => {
+  beforeEach(() => resetCurrentUserIdCache());
+
+  it('returns the ID from Rancher\'s "me" user', async () => {
+    const dispatch = vi.fn().mockResolvedValue({ data: [{ id: 'u-abc', username: 'alice' }] });
+
+    await expect(currentUserId({ dispatch } as any)).resolves.toBe('u-abc');
+    expect(dispatch).toHaveBeenCalledWith('rancher/request', expect.objectContaining({ url: '/v3/users?me=true' }));
+  });
+
+  it('returns null when the request fails', async () => {
+    const dispatch = vi.fn().mockRejectedValue(new Error('boom'));
+
+    await expect(currentUserId({ dispatch } as any)).resolves.toBeNull();
+  });
+
+  it('asks Rancher only once', async () => {
+    const dispatch = vi.fn().mockResolvedValue({ data: [{ id: 'u-abc' }] });
+
+    await currentUserId({ dispatch } as any);
+    await currentUserId({ dispatch } as any);
+
+    expect(dispatch).toHaveBeenCalledTimes(1);
   });
 });
