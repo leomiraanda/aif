@@ -38,8 +38,6 @@ rules:
 {{- if $embed }}
 namespacedRules:
   {{- include "aif-operator.aifLocalAccessNamespacedRules" . | nindent 2 }}
-inheritedFleetWorkspacePermissions:
-  {{- include "aif-operator.aifFleetWorkspacePermissions" . | nindent 2 }}
 {{- end }}
 ---
 apiVersion: management.cattle.io/v3
@@ -70,8 +68,4 @@ namespacedRules:
   {{- if $embed }}
   {{- include "aif-operator.aifLocalAccessNamespacedRules" . | nindent 2 }}
   {{- end }}
-{{- if $embed }}
-inheritedFleetWorkspacePermissions:
-  {{- include "aif-operator.aifFleetWorkspacePermissions" . | nindent 2 }}
-{{- end }}
 {{- end }}

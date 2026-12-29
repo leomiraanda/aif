@@ -167,10 +167,9 @@ rbac:
     enable: true
     # Also embed in the GlobalRoles the local-cluster grants the UI still
     # needs: get on Cluster "local" (for Rancher's /k8s/clusters/local proxy;
-    # it does not allow deploying to local), read on ClusterRepos, read on the
-    # aif-ui-config ConfigMap, and (editor/admin) HelmOp/Secret write in Fleet
-    # workspaces other than fleet-local. With this off, users need those grants
-    # from another role.
+    # it does not allow deploying to local), read on ClusterRepos and read on the
+    # aif-ui-config ConfigMap. With this off, users need those grants from
+    # another role.
     embedLocalAccess: true
 
 metrics:

@@ -153,17 +153,23 @@ tests:
       - exists:
           path: namespacedRules["cattle-ui-plugin-system"]
 
-  - it: editor and admin get HelmOp and Secret write in Fleet workspaces (never fleet-local), for FleetBundle installs
+  # The operator creates the HelmOps for FleetBundle installs, so no persona
+  # writes in Fleet workspaces: that would deploy to any downstream cluster.
+  - it: editor gets no Fleet workspace permissions
     set:
       aggregation.enabled: true
     documentIndex: 1
     asserts:
-      - contains:
-          path: inheritedFleetWorkspacePermissions.resourceRules
-          content:
-            apiGroups: [fleet.cattle.io]
-            resources: [helmops]
-            verbs: [get, list, watch, create, update, patch, delete]
+      - notExists:
+          path: inheritedFleetWorkspacePermissions
+
+  - it: admin gets no Fleet workspace permissions
+    set:
+      aggregation.enabled: true
+    documentIndex: 2
+    asserts:
+      - notExists:
+          path: inheritedFleetWorkspacePermissions
 
   - it: viewer gets no Fleet workspace permissions
     set:
@@ -189,11 +195,20 @@ tests:
       - notExists:
           path: namespacedRules
 
-  - it: embedLocalAccess=false drops the editor's Fleet workspace permissions
+  - it: editor gets no Fleet workspace permissions with embedLocalAccess=false
     set:
       aggregation.enabled: true
       rbac.personas.embedLocalAccess: false
     documentIndex: 1
+    asserts:
+      - notExists:
+          path: inheritedFleetWorkspacePermissions
+
+  - it: admin gets no Fleet workspace permissions with embedLocalAccess=false
+    set:
+      aggregation.enabled: true
+      rbac.personas.embedLocalAccess: false
+    documentIndex: 2
     asserts:
       - notExists:
           path: inheritedFleetWorkspacePermissions
