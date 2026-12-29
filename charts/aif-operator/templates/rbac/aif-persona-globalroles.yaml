@@ -27,7 +27,7 @@ metadata:
   labels:
     {{- include "aif-operator.labels" . | nindent 4 }}
 displayName: "AIF Editor"
-description: "Deploy and manage SUSE AI Factory workloads and blueprints."
+description: "Deploy and manage SUSE AI Factory workloads, and create Blueprints and new Blueprint versions."
 newUserDefault: false
 builtin: false
 rules:

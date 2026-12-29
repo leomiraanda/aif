@@ -19,10 +19,35 @@ tests:
             resources: [aiworkloads, blueprints, blueprintcatalogs, settings]
             verbs: [get, list, watch]
 
-  - it: editor gets viewer rules plus workload/blueprint lifecycle, never settings writes
+  - it: editor gets viewer rules plus the workload lifecycle and Blueprint create, never settings writes
     template: templates/rbac/aif-editor-role.yaml
     asserts:
       - contains:
+          path: rules
+          content:
+            apiGroups: [ai-factory.suse.com]
+            resources: [aiworkloads]
+            verbs: [create, update, patch, delete]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [ai-factory.suse.com]
+            resources: [blueprints]
+            verbs: [create]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [ai-factory.suse.com]
+            resources: [settings]
+            verbs: [update]
+
+  # A published Blueprint version is immutable for editors: Edit saves a new
+  # version (create). Changing or deleting a version re-renders or breaks every
+  # workload pinned to it, so that stays with admins.
+  - it: editor cannot change or delete existing Blueprints
+    template: templates/rbac/aif-editor-role.yaml
+    asserts:
+      - notContains:
           path: rules
           content:
             apiGroups: [ai-factory.suse.com]
@@ -32,8 +57,8 @@ tests:
           path: rules
           content:
             apiGroups: [ai-factory.suse.com]
-            resources: [settings]
-            verbs: [update]
+            resources: [blueprints]
+            verbs: [create, update, patch, delete]
 
   - it: admin gets wildcard verbs scoped to the ai-factory.suse.com group only
     template: templates/rbac/aif-admin-role.yaml

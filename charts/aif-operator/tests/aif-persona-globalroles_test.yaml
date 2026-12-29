@@ -31,6 +31,15 @@ tests:
       - hasDocuments:
           count: 0
 
+  - it: the editor GlobalRole's description says editors create, not change, Blueprints
+    set:
+      aggregation.enabled: true
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: description
+          value: "Deploy and manage SUSE AI Factory workloads, and create Blueprints and new Blueprint versions."
+
   - it: the editor GlobalRole's rules match the editor ClusterRole's rules
     set:
       aggregation.enabled: true
@@ -40,8 +49,14 @@ tests:
           path: rules
           content:
             apiGroups: [ai-factory.suse.com]
-            resources: [aiworkloads, blueprints]
+            resources: [aiworkloads]
             verbs: [create, update, patch, delete]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [ai-factory.suse.com]
+            resources: [blueprints]
+            verbs: [create]
 
   - it: a helm upgrade --reuse-values from before this chart version (no aggregation key at all) still renders, defaulting to enabled
     set:

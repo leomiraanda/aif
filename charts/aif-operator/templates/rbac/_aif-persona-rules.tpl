@@ -23,18 +23,30 @@ aiworkloads, group ai-factory.suse.com.
     - watch
 {{- end }}
 
+{{- /*
+Editors run the full workload lifecycle, but only create Blueprints: a
+published Blueprint version is immutable for them (Edit saves a new version,
+which is a create). Changing or deleting an existing version re-renders or
+breaks every workload pinned to it, possibly other teams', so that stays with
+admins (and a future Catalog Administrator tier).
+*/}}
 {{- define "aif-operator.aifEditorRules" -}}
 {{ include "aif-operator.aifViewerRules" . }}
 - apiGroups:
     - ai-factory.suse.com
   resources:
     - aiworkloads
-    - blueprints
   verbs:
     - create
     - update
     - patch
     - delete
+- apiGroups:
+    - ai-factory.suse.com
+  resources:
+    - blueprints
+  verbs:
+    - create
 {{- end }}
 
 {{- define "aif-operator.aifAdminRules" -}}
