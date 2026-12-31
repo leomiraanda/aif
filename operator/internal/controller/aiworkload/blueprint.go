@@ -1561,6 +1561,15 @@ func (r *AIWorkloadReconciler) ensureBlueprintGitFile(
 		return r.ensureEmbeddedChartBundle(ctx, w, c, bundleName, repoInfo, true)
 	}
 
+	// Refuse before publishing when a HelmOp of this name in a targeted
+	// workspace is not this workload's (see checkBlueprintObjectOwnership): the
+	// GitRepo would otherwise take it over from the published file.
+	for _, ws := range targetedWorkspaces(w) {
+		if err := r.checkBlueprintObjectOwnership(ctx, w, helmOpGVK, ws.ns, bundleName); err != nil {
+			return "", err
+		}
+	}
+
 	isOCI := strings.HasPrefix(repoInfo.URL, "oci://")
 	helmSpec := map[string]any{
 		"version": c.ChartVersion,
@@ -1725,12 +1734,22 @@ func (r *AIWorkloadReconciler) publishBlueprintGitFile(ctx context.Context, w *a
 	if err != nil {
 		return err
 	}
-	if err := r.raiseMinimumSafeVersion(ctx, w); err != nil {
-		return err
-	}
+	claim := r.unlabelledClaimFor(ctx, w)
 	r.gitWriteMu.Lock()
 	defer r.gitWriteMu.Unlock()
-	if _, err = gc.WriteFile(ctx, gitOpsFilePath(bundleName), content, "chore: deploy blueprint component "+bundleName); err != nil {
+	guard := func(current string, exists bool) error {
+		// Overwrite only this workload's file: derived names collide across
+		// namespaces, and the GitRepo would hand the release to whoever wrote last.
+		if exists {
+			if err := checkGitFileOwnership(w, "overwrite", bundleName, current, claim); err != nil {
+				return err
+			}
+		}
+		// Raise the floor only for a write that goes ahead: it blocks the
+		// previous version (see ensureComponentKind).
+		return r.raiseMinimumSafeVersion(ctx, w)
+	}
+	if _, err = gc.WriteFileGuarded(ctx, gitOpsFilePath(bundleName), content, "chore: deploy blueprint component "+bundleName, guard); err != nil {
 		return err
 	}
 	metav1.SetMetaDataAnnotation(&w.ObjectMeta, gitFileHashAnnotation(bundleName), publicationHash)
