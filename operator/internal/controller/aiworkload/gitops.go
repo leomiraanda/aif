@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apixv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -68,15 +69,52 @@ func (r *AIWorkloadReconciler) getHelmOp(ctx context.Context, name string) (*uns
 	return nil, nil
 }
 
+// ownedGitOpsHelmOp returns the HelmOp named name that is w's
+// (gitOpsObjectOwned) in the first Fleet workspace holding one, or nil when no
+// workspace holds one. When HelmOps of that name exist but none is w's, ho is
+// nil and refusal says why for the first of them.
+func (r *AIWorkloadReconciler) ownedGitOpsHelmOp(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, name string) (ho *unstructured.Unstructured, refusal string, err error) {
+	claim := r.unlabelledClaimFor(ctx, w)
+	for _, ns := range fleetNamespaces {
+		obj, err := r.getFleetObject(ctx, helmOpGVK, ns, name)
+		if err != nil {
+			return nil, "", err
+		}
+		if obj == nil {
+			continue
+		}
+		ok, why := gitOpsObjectOwned(w, obj, claim)
+		if ok {
+			return obj, "", nil
+		}
+		if refusal == "" {
+			refusal = fmt.Sprintf("refusing to read HelmOp %s/%s for workload %s/%s (%s): %s",
+				ns, name, w.Namespace, w.Name, w.UID, why)
+		}
+	}
+	return nil, refusal, nil
+}
+
 // reconcileGitOpsStatus handles the GitOps strategy reconcile loop.
 func (r *AIWorkloadReconciler) reconcileGitOpsStatus(ctx context.Context, w *aiplatformv1alpha1.AIWorkload) error {
 	if len(w.Spec.FleetBundleNames) == 0 {
 		return nil
 	}
 	bundleName := w.Spec.FleetBundleNames[0]
-	ho, err := r.getHelmOp(ctx, bundleName)
+	ho, refusal, err := r.ownedGitOpsHelmOp(ctx, w, bundleName)
 	if err != nil {
 		return err
+	}
+	if refusal != "" {
+		// Not provably this workload's: copy nothing from it (its values may
+		// hold another workload's secrets), mirror none of its status, and never
+		// take it for this workload's HelmOp being gone.
+		r.refuseRender(w, reasonHelmOpOwnershipConflict, refusal)
+		w.Status.ClusterStatuses = nil
+		return nil
+	}
+	if c := meta.FindStatusCondition(w.Status.Conditions, conditionTypeReady); c != nil && c.Reason == reasonHelmOpOwnershipConflict {
+		meta.RemoveStatusCondition(&w.Status.Conditions, conditionTypeReady)
 	}
 	if ho == nil {
 		if w.Annotations[gitSyncAnnotation] == "" {

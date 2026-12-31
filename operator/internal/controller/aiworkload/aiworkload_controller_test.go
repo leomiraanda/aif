@@ -182,6 +182,9 @@ var _ = Describe("AIWorkload Controller", func() {
 			ho.SetNamespace("fleet-local")
 			Expect(unstructured.SetNestedField(ho.Object, "2.0.0", "spec", "helm", "version")).To(Succeed())
 			Expect(unstructured.SetNestedField(ho.Object, "new-ns", "spec", "namespace")).To(Succeed())
+			// The HelmOp must be the workload's: one without an owner label
+			// would also need the AIF UI's name, chart and targets to be read.
+			ho.SetLabels(map[string]string{"ai-factory.suse.com/workload-uid": string(wl.UID)})
 			Expect(k8sClient.Create(ctx, ho)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(context.Background(), ho) })
 
