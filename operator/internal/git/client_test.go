@@ -19,6 +19,7 @@ package git_test
 import (
 	"context"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -293,4 +294,101 @@ func TestCheckAuth_UnreachableErrors(t *testing.T) {
 
 	err := c.CheckAuth(context.Background())
 	require.Error(t, err)
+}
+
+func TestWriteFileGuarded_RefusalKeepsFile(t *testing.T) {
+	remote := newTestRemote(t)
+	c := newClient(t, remote)
+	_, err := c.WriteFile(context.Background(), "workloads/g.yaml", "owner: a\n", "add")
+	require.NoError(t, err)
+
+	refusal := errors.New("not yours")
+	var seen string
+	var seenExists bool
+	hash, err := c.WriteFileGuarded(context.Background(), "workloads/g.yaml", "owner: b\n", "overwrite",
+		func(current string, exists bool) error {
+			seen, seenExists = current, exists
+			return refusal
+		})
+	require.ErrorIs(t, err, refusal)
+	require.Empty(t, hash)
+	require.Equal(t, "owner: a\n", seen)
+	require.True(t, seenExists)
+
+	got, err := readFileFromRemote(t, remote, "workloads/g.yaml")
+	require.NoError(t, err)
+	require.Equal(t, "owner: a\n", got)
+}
+
+func TestWriteFileGuarded_AllowedWritesAndReportsMissingFile(t *testing.T) {
+	remote := newTestRemote(t)
+	c := newClient(t, remote)
+	calls := 0
+	hash, err := c.WriteFileGuarded(context.Background(), "workloads/new.yaml", "x: 1\n", "add",
+		func(current string, exists bool) error {
+			calls++
+			require.False(t, exists)
+			require.Empty(t, current)
+			return nil
+		})
+	require.NoError(t, err)
+	require.NotEmpty(t, hash)
+	require.Equal(t, 1, calls)
+
+	got, err := readFileFromRemote(t, remote, "workloads/new.yaml")
+	require.NoError(t, err)
+	require.Equal(t, "x: 1\n", got)
+}
+
+func TestDeleteFileGuarded_RefusalKeepsFile(t *testing.T) {
+	remote := newTestRemote(t)
+	c := newClient(t, remote)
+	_, err := c.WriteFile(context.Background(), "workloads/d.yaml", "owner: a\n", "add")
+	require.NoError(t, err)
+
+	refusal := errors.New("not yours")
+	var seen string
+	hash, err := c.DeleteFileGuarded(context.Background(), "workloads/d.yaml", "remove",
+		func(current string, exists bool) error {
+			seen = current
+			return refusal
+		})
+	require.ErrorIs(t, err, refusal)
+	require.Empty(t, hash)
+	require.Equal(t, "owner: a\n", seen)
+
+	got, err := readFileFromRemote(t, remote, "workloads/d.yaml")
+	require.NoError(t, err)
+	require.Equal(t, "owner: a\n", got)
+}
+
+func TestDeleteFileGuarded_AllowedDeletes(t *testing.T) {
+	remote := newTestRemote(t)
+	c := newClient(t, remote)
+	_, err := c.WriteFile(context.Background(), "workloads/d.yaml", "owner: a\n", "add")
+	require.NoError(t, err)
+
+	hash, err := c.DeleteFileGuarded(context.Background(), "workloads/d.yaml", "remove",
+		func(current string, exists bool) error {
+			require.True(t, exists)
+			require.Equal(t, "owner: a\n", current)
+			return nil
+		})
+	require.NoError(t, err)
+	require.NotEmpty(t, hash)
+
+	_, err = readFileFromRemote(t, remote, "workloads/d.yaml")
+	require.Error(t, err) // file gone
+}
+
+func TestDeleteFileGuarded_MissingFileSkipsGuard(t *testing.T) {
+	remote := newTestRemote(t)
+	c := newClient(t, remote)
+	hash, err := c.DeleteFileGuarded(context.Background(), "workloads/missing.yaml", "remove",
+		func(string, bool) error {
+			t.Fatal("guard called for a missing file")
+			return nil
+		})
+	require.NoError(t, err)
+	require.Empty(t, hash)
 }

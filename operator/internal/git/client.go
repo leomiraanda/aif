@@ -180,13 +180,48 @@ func (c *Client) CheckAuth(ctx context.Context) error {
 	return err
 }
 
+// FileGuard inspects a file in the clone that a guarded write or delete
+// commits from, right before the change: current is the file's content and
+// exists whether it is there. A non-nil error aborts the change (nothing is
+// committed or pushed) and is returned unwrapped, so callers can errors.As it.
+type FileGuard func(current string, exists bool) error
+
+// runFileGuard calls guard (nil: no check) with the content of path in fs.
+func runFileGuard(fs billy.Filesystem, path string, guard FileGuard) error {
+	if guard == nil {
+		return nil
+	}
+	f, err := fs.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return guard("", false)
+	}
+	if err != nil {
+		return fmt.Errorf("open %q: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return fmt.Errorf("read %q: %w", path, err)
+	}
+	return guard(string(b), true)
+}
+
 // WriteFile clones the repo, writes content at path, commits with commitMsg, and pushes.
 func (c *Client) WriteFile(ctx context.Context, path, content, commitMsg string) (hash string, err error) {
+	return c.WriteFileGuarded(ctx, path, content, commitMsg, nil)
+}
+
+// WriteFileGuarded is WriteFile with guard (nil: none) run on the file's current content,
+// also when it does not exist, before it is written.
+func (c *Client) WriteFileGuarded(ctx context.Context, path, content, commitMsg string, guard FileGuard) (hash string, err error) {
 	ctx, cancel := c.withTimeout(ctx, "write", writeTimeout)
 	defer cancel()
 	defer func() { err = c.timedOut(ctx, "write "+path, err) }()
 	repo, wt, err := c.clone(ctx)
 	if err != nil {
+		return "", err
+	}
+	if err := runFileGuard(wt.Filesystem, path, guard); err != nil {
 		return "", err
 	}
 	if unchanged, err := fileContentMatches(wt.Filesystem, path, content); err != nil {
@@ -233,6 +268,12 @@ func fileContentMatches(fs billy.Filesystem, path, expected string) (bool, error
 // DeleteFile clones the repo, removes path if it exists, commits, and pushes.
 // Returns ("", nil) if the file does not exist.
 func (c *Client) DeleteFile(ctx context.Context, path, commitMsg string) (hash string, err error) {
+	return c.DeleteFileGuarded(ctx, path, commitMsg, nil)
+}
+
+// DeleteFileGuarded is DeleteFile with guard (nil: none) run on the file's content
+// before it is removed; a missing file is a no-op and the guard is not called.
+func (c *Client) DeleteFileGuarded(ctx context.Context, path, commitMsg string, guard FileGuard) (hash string, err error) {
 	ctx, cancel := c.withTimeout(ctx, "delete", writeTimeout)
 	defer cancel()
 	defer func() { err = c.timedOut(ctx, "delete "+path, err) }()
@@ -242,6 +283,9 @@ func (c *Client) DeleteFile(ctx context.Context, path, commitMsg string) (hash s
 	}
 	if _, err := wt.Filesystem.Stat(path); err != nil {
 		return "", nil
+	}
+	if err := runFileGuard(wt.Filesystem, path, guard); err != nil {
+		return "", err
 	}
 	if _, err := wt.Remove(path); err != nil {
 		return "", fmt.Errorf("git rm: %w", err)
