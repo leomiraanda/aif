@@ -217,6 +217,14 @@ func (r *AIWorkloadReconciler) reconcileBlueprintStatus(ctx context.Context, w *
 				switching = append(switching, switchErr.Error())
 				continue
 			}
+			var conflict *helmOpOwnershipError
+			if stderrors.As(err, &conflict) {
+				// Not this workload's object: nothing was applied. Requeue to pick
+				// up an admin removing or relabelling it (unowned objects are not
+				// watched).
+				r.refuseRender(w, reasonHelmOpOwnershipConflict, err.Error())
+				return ctrl.Result{RequeueAfter: time.Minute}, false, nil
+			}
 			if stderrors.Is(err, errMinimumSafeVersionPruned) {
 				r.refuseRender(w, reasonCRDOutdated, minimumSafeVersionPrunedMessage)
 				return ctrl.Result{RequeueAfter: time.Minute}, false, nil
@@ -767,6 +775,13 @@ func (r *AIWorkloadReconciler) ensureBlueprintHelmOp(
 	}
 	if want == kindEmbeddedBundle {
 		return r.ensureEmbeddedChartBundle(ctx, w, c, bundleName, repoInfo, false)
+	}
+	// Check every workspace before writing anything, so a refusal applies
+	// nothing (not even the other workspace's HelmOp or the version floor).
+	for _, ws := range targetedWorkspaces(w) {
+		if err := r.checkBlueprintObjectOwnership(ctx, w, helmOpGVK, ws.ns, bundleName); err != nil {
+			return "", err
+		}
 	}
 
 	return r.applyComponentHelmOp(ctx, w, c, bundleName, repoInfo, componentHelmOpOptions{
@@ -2338,6 +2353,9 @@ func (r *AIWorkloadReconciler) cleanupStaleHelmOps(ctx context.Context, w *aipla
 // still remove its file. Candidates are found by listing objects without the
 // owner label (Bundles: those carrying the render-digest label every embedded
 // Bundle has), so a fully labelled workload costs four Lists and no Gets.
+// Only objects that provably belong to w (blueprintMayClaimUnlabelled) are
+// labelled or returned; any other is left alone with a log line and a Warning
+// event.
 func (r *AIWorkloadReconciler) backfillOwnerLabels(ctx context.Context, w *aiplatformv1alpha1.AIWorkload) (map[string][]unstructured.Unstructured, error) {
 	if len(w.Spec.FleetBundleNames) == 0 {
 		return nil, nil
@@ -2364,10 +2382,16 @@ func (r *AIWorkloadReconciler) backfillOwnerLabels(ctx context.Context, w *aipla
 				if !slices.Contains(w.Spec.FleetBundleNames, obj.GetName()) {
 					continue
 				}
+				if kind == "BundleList" && !isOperatorBundle(obj) {
+					continue
+				}
+				if ok, why := blueprintMayClaimUnlabelled(w, obj); !ok {
+					msg := fmt.Sprintf("Not adopting %s %s/%s: %s.", obj.GetKind(), ns, obj.GetName(), why)
+					log.FromContext(ctx).Info(msg)
+					r.event(w, corev1.EventTypeWarning, reasonHelmOpOwnershipConflict, "%s", msg)
+					continue
+				}
 				if kind == "BundleList" {
-					if !isOperatorBundle(obj) {
-						continue
-					}
 					if gitOps {
 						legacy[ns] = append(legacy[ns], *obj)
 						continue
@@ -2380,6 +2404,130 @@ func (r *AIWorkloadReconciler) backfillOwnerLabels(ctx context.Context, w *aipla
 		}
 	}
 	return legacy, nil
+}
+
+// blueprintMayClaimUnlabelled reports whether obj, a HelmOp or operator Bundle
+// without an owner label, is provably an object an earlier release of the
+// operator wrote for Blueprint workload w before it labelled them, and why not
+// otherwise. Only then may w label it (backfillOwnerLabels), hand it to
+// cleanup, or delete it with the workload (deleteWorkloadFleetObjects):
+//
+//   - its name is listed in w.Spec.FleetBundleNames and is one w can derive
+//     (blueprintNameDerivable);
+//   - it has targets, and every target selects a single cluster that w
+//     targets, in the shapes splitWorkloadTargets writes (targetClusterID).
+//
+// spec.fleetBundleNames is user input, so without these checks a user could
+// make the operator take over or delete any unlabelled HelmOp or Bundle. The
+// target check is the real guard: creating or editing w requires owning every
+// cluster in w.Spec.TargetClusters, so claiming an object that targets only
+// those clusters grants nothing new.
+func blueprintMayClaimUnlabelled(w *aiplatformv1alpha1.AIWorkload, obj *unstructured.Unstructured) (bool, string) {
+	if !slices.Contains(w.Spec.FleetBundleNames, obj.GetName()) || !blueprintNameDerivable(w.Name, obj.GetName()) {
+		return false, fmt.Sprintf("it has no owner label and its name is not one the operator derives for workload %q", w.Name)
+	}
+	targets, _, _ := unstructured.NestedSlice(obj.Object, "spec", "targets")
+	if len(targets) == 0 {
+		return false, "it has no owner label and names no target clusters"
+	}
+	clusters := aiplatformv1alpha1.EffectiveTargetClusters(w.Spec.TargetClusters)
+	for _, t := range targets {
+		id, ok := targetClusterID(obj.GetNamespace(), t)
+		if !ok && obj.GetNamespace() == "fleet-default" && slices.Contains(clusters, aiplatformv1alpha1.LocalClusterID) {
+			// Releases 0.2.2/2.0.0 published a GitOps component as one HelmOp in
+			// fleet-default whose targets mixed {clusterName: local} with
+			// downstream selectors. Only a workload that targets local (which
+			// requires owning it) may claim one.
+			if lid, isLocal := targetClusterID("fleet-local", t); isLocal && lid == aiplatformv1alpha1.LocalClusterID {
+				id, ok = lid, true
+			}
+		}
+		if !ok {
+			return false, fmt.Sprintf("it has no owner label and its target %v does not name a single cluster", t)
+		}
+		if !slices.Contains(clusters, id) {
+			return false, fmt.Sprintf("it has no owner label and targets cluster %q, which this workload does not", id)
+		}
+	}
+	return true, ""
+}
+
+// checkBlueprintObjectOwnership refuses, with a helmOpOwnershipError, to render
+// over the existing gvk object ns/name unless it is w's: labelled with w's UID,
+// or unlabelled and provably w's (blueprintMayClaimUnlabelled). The render's
+// server-side apply forces ownership and sets w's label, so without this check a
+// workload whose derived name matches another object (an admin's HelmOp, or
+// another tenant's when workload names match across namespaces) would take it
+// over and retarget it, and Fleet would uninstall it from its clusters.
+func (r *AIWorkloadReconciler) checkBlueprintObjectOwnership(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, gvk schema.GroupVersionKind, ns, name string) error {
+	obj, err := r.getFleetObject(ctx, gvk, ns, name)
+	if err != nil {
+		return fmt.Errorf("get %s %s/%s: %w", gvk.Kind, ns, name, err)
+	}
+	if obj == nil {
+		return nil
+	}
+	var why string
+	switch owner := obj.GetLabels()[workloadUIDLabel]; owner {
+	case string(w.UID):
+		return nil
+	case "":
+		var ok bool
+		if ok, why = blueprintMayClaimUnlabelled(w, obj); ok {
+			return nil
+		}
+	default:
+		why = fmt.Sprintf("it is owned by workload %s", owner)
+	}
+	return &helmOpOwnershipError{msg: fmt.Sprintf("refusing to render over %s %s/%s for workload %s/%s (%s): %s",
+		gvk.Kind, ns, name, w.Namespace, w.Name, w.UID, why)}
+}
+
+// blueprintNameDerivable reports whether name can be
+// blueprintBundleName(workloadName, X) for some chart X:
+// TruncateDNS1123Label(workloadName+"-"+slug, 63). Untruncated, or truncated
+// after the "-", the name starts with workloadName+"-" and has more after it.
+// Truncated inside workloadName+"-", it is that prefix cut to 63-len(suffix)-1
+// characters with trailing '-' trimmed, then "-" and a base36 hash suffix of 1
+// to 6 characters; the hash cannot be checked without the chart name.
+//
+// The check is only a prefix check, so it is ambiguous: workload "wl" can
+// derive "wl-a-comp" (also workload "wl-a"'s name for chart "comp"), and
+// same-named workloads in different namespaces derive identical names. It
+// narrows what fleetBundleNames can point at; the target check in
+// blueprintMayClaimUnlabelled is the real guard.
+func blueprintNameDerivable(workloadName, name string) bool {
+	const maxLen, maxSuffix = 63, 6
+	if len(name) > maxLen {
+		return false
+	}
+	prefix := workloadName + "-"
+	if strings.HasPrefix(name, prefix) && len(name) > len(prefix) {
+		return true
+	}
+	for l := 1; l <= maxSuffix; l++ {
+		cut := maxLen - l - 1
+		if cut >= len(prefix) {
+			continue
+		}
+		head := strings.TrimRight(prefix[:cut], "-")
+		if head == "" || len(name) != len(head)+1+l || !strings.HasPrefix(name, head+"-") {
+			continue
+		}
+		if isBase36(name[len(head)+1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBase36(s string) bool {
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'z') {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // patchOwnerLabel adds the owner label with a metadata merge patch rather than

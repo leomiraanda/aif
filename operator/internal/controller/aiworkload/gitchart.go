@@ -400,6 +400,17 @@ func (r *AIWorkloadReconciler) ensureEmbeddedChartBundle(
 		return "", fmt.Errorf("blueprint component %q has no target clusters", c.ChartName)
 	}
 
+	// Refuse before writing anything when an existing Bundle of this name is
+	// not this workload's (see checkBlueprintObjectOwnership). In GitOps mode
+	// the GitRepo, not this apply, writes the Bundles.
+	if !gitOps {
+		for _, ws := range plan.workspaces {
+			if err := r.checkBlueprintObjectOwnership(ctx, w, bundleGVK, ws.ns, bundleName); err != nil {
+				return "", err
+			}
+		}
+	}
+
 	// Skip the chart download entirely when every Bundle in the cluster is
 	// already at this fingerprint (for GitOps, the Bundles the GitRepo deployed
 	// from the published file). Without this the operator re-downloads the

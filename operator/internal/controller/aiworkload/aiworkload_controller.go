@@ -585,9 +585,9 @@ func (r *AIWorkloadReconciler) deleteBundleIn(ctx context.Context, ns, name stri
 // workload uninstall any release. Objects that are not w's are left in place
 // with a log line and a Warning event.
 //
-// A Blueprint workload's unlabelled objects are still deleted, as before:
-// backfillOwnerLabels labels them on every reconcile, so an unlabelled one is
-// a pre-label object of a workload deleted before that ran.
+// A Blueprint workload's unlabelled object is a pre-label object of a workload
+// deleted before backfillOwnerLabels ran; it is deleted only when it passes
+// the same check the backfill applies (blueprintMayClaimUnlabelled).
 //
 // The HelmOp is deleted first so Fleet does not re-create the Bundle, then the
 // Bundle directly (Fleet links them by label only, no ownerReference, so its
@@ -604,7 +604,7 @@ func (r *AIWorkloadReconciler) deleteWorkloadFleetObjects(ctx context.Context, w
 	mayDelete := func(obj *unstructured.Unstructured) (bool, string) {
 		owner := obj.GetLabels()[workloadUIDLabel]
 		if owner == "" && !isAppFleetBundle(w) {
-			return true, ""
+			return blueprintMayClaimUnlabelled(w, obj)
 		}
 		if owner == "" && !resolved {
 			want, wantErr = r.appChartSource(ctx, w)

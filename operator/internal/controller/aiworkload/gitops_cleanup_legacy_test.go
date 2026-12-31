@@ -147,10 +147,12 @@ func TestGitOpsCleanup_RemovesFileAndForgetsHash(t *testing.T) {
 }
 
 // legacyBundle is an embedded-chart Bundle as the previous release wrote it:
-// fingerprint annotation and render-digest label, no owner label.
+// fingerprint annotation, render-digest label and the fleet-local target of a
+// local-only workload, no owner label.
 func legacyBundle(name string) *unstructured.Unstructured {
 	b := seedBundle(name, map[string]string{renderDigestLabel: "x"}, false)
 	b.SetAnnotations(map[string]string{chartFingerprintAnnotation: "fp"})
+	_ = unstructured.SetNestedSlice(b.Object, []any{map[string]any{"clusterName": "local"}}, "spec", "targets")
 	return b
 }
 
@@ -324,6 +326,7 @@ func TestBackfillOwnerLabels_NeedsNoUpdate(t *testing.T) {
 	scheme := clusterRepoErrorScheme(t)
 	legacy := seedHelmOp("wl-other", switchUID, false)
 	legacy.SetLabels(nil)
+	_ = unstructured.SetNestedSlice(legacy.Object, []any{map[string]any{"clusterName": "local"}}, "spec", "targets")
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(legacy).
 		WithInterceptorFuncs(interceptor.Funcs{

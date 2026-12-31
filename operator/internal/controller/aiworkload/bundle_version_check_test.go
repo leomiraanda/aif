@@ -494,6 +494,8 @@ func TestReconcileBlueprintStatus_NudgesFleetForEmptyBundleVersion(t *testing.T)
 	ho.SetGroupVersionKind(helmOpGVK)
 	ho.SetNamespace(bvcLocal)
 	ho.SetName(name)
+	// The operator's own HelmOp from an earlier pass carries its owner label.
+	ho.SetLabels(map[string]string{workloadUIDLabel: bvcUID})
 	_ = unstructured.SetNestedField(ho.Object, "1.0.0", "status", "version")
 	b := &unstructured.Unstructured{}
 	b.SetGroupVersionKind(bundleGVK)
