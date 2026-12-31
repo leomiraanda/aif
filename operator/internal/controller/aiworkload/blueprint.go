@@ -2285,7 +2285,15 @@ func (r *AIWorkloadReconciler) cleanupStaleHelmOps(ctx context.Context, w *aipla
 			return nil
 		}
 		removed[name] = true
-		return r.removeGitFile(ctx, w, name)
+		err := r.removeGitFile(ctx, w, name)
+		var conflict *helmOpOwnershipError
+		if stderrors.As(err, &conflict) {
+			// The file was replaced by one that is not this workload's: leave it.
+			log.FromContext(ctx).Info(err.Error())
+			r.event(w, corev1.EventTypeWarning, reasonHelmOpOwnershipConflict, "%s", err.Error())
+			return nil
+		}
+		return err
 	}
 
 	// Discover actual HelmOps by owner label across both fleet namespaces.

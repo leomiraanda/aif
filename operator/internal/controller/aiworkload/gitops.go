@@ -172,8 +172,12 @@ func (r *AIWorkloadReconciler) deleteAIWorkload(ctx context.Context, w *aiplatfo
 	return r.Delete(ctx, w)
 }
 
-// deleteGitFileByName commits the removal of workloads/<bundleName>.yaml from git.
-// Errors are logged by the caller but do not block finalizer removal.
+// deleteGitFileByName commits the removal of workloads/<bundleName>.yaml from
+// git, but only when the file is w's (checkGitFileOwnership): the repository
+// is shared and spec.fleetBundleNames is user input, so removing a file by
+// name alone would let a workload make Fleet uninstall another's release. A
+// refusal is a *helmOpOwnershipError and leaves the file in place. A missing
+// file is not an error.
 func (r *AIWorkloadReconciler) deleteGitFileByName(ctx context.Context, w *aiplatformv1alpha1.AIWorkload, bundleName string) error {
 	s, err := r.gitOpsSettings(ctx)
 	if err != nil {
@@ -183,9 +187,13 @@ func (r *AIWorkloadReconciler) deleteGitFileByName(ctx context.Context, w *aipla
 	if err != nil {
 		return err
 	}
+	claim := r.unlabelledClaimFor(ctx, w)
 	r.gitWriteMu.Lock()
 	defer r.gitWriteMu.Unlock()
-	_, err = gc.DeleteFile(ctx, gitOpsFilePath(bundleName), "chore: remove workload "+bundleName)
+	_, err = gc.DeleteFileGuarded(ctx, gitOpsFilePath(bundleName), "chore: remove workload "+bundleName,
+		func(current string, _ bool) error {
+			return checkGitFileOwnership(w, "delete", bundleName, current, claim)
+		})
 	return err
 }
 

@@ -740,7 +740,15 @@ func (r *AIWorkloadReconciler) handleDeletion(ctx context.Context, w *aiplatform
 			return res, err
 		}
 		for _, name := range w.Spec.FleetBundleNames {
-			if err := r.deleteGitFileByName(ctx, w, name); err != nil {
+			err := r.deleteGitFileByName(ctx, w, name)
+			var conflict *helmOpOwnershipError
+			switch {
+			case stderrors.As(err, &conflict):
+				// Not this workload's file: leave it, and the release Fleet
+				// deploys from it, in place (see deleteGitFileByName).
+				l.Info(err.Error())
+				r.event(w, corev1.EventTypeWarning, reasonHelmOpOwnershipConflict, "%s", err.Error())
+			case err != nil:
 				l.Error(err, "git file deletion failed — proceeding with finalizer removal", "name", name)
 			}
 		}
