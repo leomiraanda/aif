@@ -500,6 +500,16 @@ func ownsOrMayAdoptHelmOp(w *aiplatformv1alpha1.AIWorkload, obj *unstructured.Un
 		return false, fmt.Sprintf("it has no owner label and its name is not one the AIF UI derives for release %q in namespace %q on clusters %v",
 			releaseOf(w), w.Spec.TargetNamespace, w.Spec.TargetClusters)
 	}
+	return appHelmOpMatches(w, obj, want)
+}
+
+// appHelmOpMatches reports whether obj, a HelmOp or Bundle without an owner
+// label, deploys want (the chart and repo the operator renders for App
+// workload w) and targets only w's clusters, in the shape the UI writes, and
+// why not otherwise. ownsOrMayAdoptHelmOp and appGitOpsMayClaimUnlabelled
+// share it; the target check is the real guard (creating w requires owning
+// every cluster in w.Spec.TargetClusters).
+func appHelmOpMatches(w *aiplatformv1alpha1.AIWorkload, obj *unstructured.Unstructured, want helmChartSource) (bool, string) {
 	if got := helmChartSourceOf(obj); got != want {
 		return false, fmt.Sprintf("it has no owner label and deploys chart %q from %q, not this workload's chart %q from %q",
 			got.Chart, got.Repo, want.Chart, want.Repo)
